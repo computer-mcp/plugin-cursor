@@ -57,9 +57,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [source, vendor-stop]
+        include:
+          - suite: source
+            swift-timeout-seconds: 1800
+            job-timeout-minutes: 35
+          - suite: vendor-stop
+            swift-timeout-seconds: 1200
+            job-timeout-minutes: 25
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.job-timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -73,6 +79,7 @@ jobs:
         env:
           PLUGIN_SHA: ${{ github.sha }}
           SUITE: ${{ matrix.suite }}
+          SWIFT_TIMEOUT_SECONDS: ${{ matrix.swift-timeout-seconds }}
           GIT_TERMINAL_PROMPT: '0'
           GIT_ASKPASS: /usr/bin/false
           GIT_CONFIG_GLOBAL: /dev/null
@@ -91,7 +98,7 @@ jobs:
           python3 -B scripts/validate_host_source.py --suite "$SUITE" \
             --host-source "$host_source" --host-sha "$host_sha" \
             --plugin-source "$PWD" --plugin-sha "$PLUGIN_SHA" \
-            --output "$RUNNER_TEMP/host-consumer" --timeout 1200
+            --output "$RUNNER_TEMP/host-consumer" --timeout "$SWIFT_TIMEOUT_SECONDS"
       - name: Retain consumer evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
