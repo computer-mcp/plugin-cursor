@@ -54,18 +54,8 @@ jobs:
   runtime:
     uses: computer-mcp/github-workflows/.github/workflows/plugin-runtime.yml@fd25fcface41732fda099017c6945912366fc7c1
   host-consumer:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: source
-            swift-timeout-seconds: 1800
-            job-timeout-minutes: 35
-          - suite: vendor-stop
-            swift-timeout-seconds: 1200
-            job-timeout-minutes: 25
     runs-on: macos-latest
-    timeout-minutes: ${{ matrix.job-timeout-minutes }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -78,8 +68,6 @@ jobs:
         shell: bash
         env:
           PLUGIN_SHA: ${{ github.sha }}
-          SUITE: ${{ matrix.suite }}
-          SWIFT_TIMEOUT_SECONDS: ${{ matrix.swift-timeout-seconds }}
           GIT_TERMINAL_PROMPT: '0'
           GIT_ASKPASS: /usr/bin/false
           GIT_CONFIG_GLOBAL: /dev/null
@@ -95,22 +83,25 @@ jobs:
             https://github.com/computer-mcp/computer-mcp.git "$host_sha"
           git -C "$host_source" checkout --detach "$host_sha"
           test "$(git -C "$host_source" rev-parse HEAD)" = "$host_sha"
-          python3 -B scripts/validate_host_source.py --suite "$SUITE" \
+          python3 -B scripts/validate_host_source.py --suite both \
             --host-source "$host_source" --host-sha "$host_sha" \
             --plugin-source "$PWD" --plugin-sha "$PLUGIN_SHA" \
-            --output "$RUNNER_TEMP/host-consumer" --timeout "$SWIFT_TIMEOUT_SECONDS"
+            --output "$RUNNER_TEMP/host-consumer" --timeout 1200
       - name: Retain consumer evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: cursor-host-consumer-${{ matrix.suite }}-${{ github.sha }}
+          name: cursor-host-consumer-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/host-consumer/receipt.json
-            ${{ runner.temp }}/host-consumer/cases.json
+            ${{ runner.temp }}/host-consumer/*/receipt.json
+            ${{ runner.temp }}/host-consumer/*/cases.json
+            ${{ runner.temp }}/host-consumer/vendor-stop/archive-validation.log
+            ${{ runner.temp }}/host-consumer/vendor-stop/archive/*.json
             ${{ runner.temp }}/host-consumer/host-source-export.log
             ${{ runner.temp }}/host-consumer/plugin-source-export.log
             ${{ runner.temp }}/host-consumer/package-build.log
             ${{ runner.temp }}/host-consumer/swift-test.log
+            ${{ runner.temp }}/host-consumer/swift-test.xml
           if-no-files-found: ignore
           retention-days: 14
   validate:

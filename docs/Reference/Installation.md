@@ -56,17 +56,19 @@ socket or moving ref is used. The host test target must provide its
 committed `FixedHostFixture`, permission fixtures and standalone generation API.
 
 ```sh
-python3 scripts/validate_host_source.py \
+python3 scripts/validate_host_source.py --suite both \
   --host-source /absolute/path/to/host --host-sha FULL_HOST_SHA \
   --plugin-source /absolute/path/to/plugin-cursor --plugin-sha FULL_PLUGIN_SHA \
-  --output /absolute/path/to/validation-runs/cursor-source-run
+  --output /absolute/path/to/validation-runs/cursor-consumer-run
 ```
 
 Replace both SHA placeholders with reviewed commits. The registered CI job uses
 the plugin commit under test and fetches [the pinned Host SHA](../../.github/computer-mcp-host.sha)
 from the public Host repository. The SHA must be publicly fetchable before CI can pass.
-CI writes the run to the runner's temporary directory and uploads its receipt, case
-evidence and logs.
+CI uses `--suite both` to compile the staged Host once and run both Swift tests
+concurrently. It uploads the shared Swift test log and result XML alongside separate
+`source/` and `vendor-stop/` directories with independent run IDs, case files
+and receipts.
 Python is the driver's current interpreter
 (recorded with its hash); the host launch environment must independently supply Python
 3.13+ for the adapter. The driver does not alter PATH or install dependencies.
@@ -81,13 +83,15 @@ export cleanup from unverified fixture-process cleanup. Source/runtime acceptanc
 be run by the integration owner after the draft is committed; lint alone proves no
 runtime behavior.
 
-Run the same command with `--suite vendor-stop` and a fresh output directory
-to select `CursorSourceIntegrationTests/registeredVendorStop`. This builds the
+Use `--suite source` or `--suite vendor-stop` to run a single test and write its
+case file and receipt directly to the output directory. The source consumer
+registers the development snapshot. The vendor-stop test builds the
 archive from the staged plugin commit, installs it using the Host's archive
-worker in an isolated fixture store, and records the archive digest. The test
+worker in an isolated fixture store, and records the archive digest. The driver
+also checks that archive with the compiled Host CLI and saves the identity receipt
+under `archive/` in the vendor-stop output. The test
 exercises child acquisition, native settlement, pending permission cleanup,
-independent retirement, lost start replies and closure during startup. The
-default `--suite source` selects `CursorSourceIntegrationTests/sourceConsumer`.
+independent retirement, lost start replies and closure during startup.
 
 ## Packaged identity check
 

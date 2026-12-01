@@ -21,7 +21,7 @@ private let cursorWriteTools: Set<String> = [
   "cursor.acp.session.cancel", "cursor.acp.session.close",
 ]
 
-@Suite(.nativeIntegration, .serialized)
+@Suite(.nativeIntegration)
 struct CursorSourceIntegrationTests {
   @Test(.timeLimit(.minutes(10))) func registeredVendorStop() async throws {
     let env = ProcessInfo.processInfo.environment
@@ -29,8 +29,33 @@ struct CursorSourceIntegrationTests {
     _ = try #require(env["COMPUTER_MCP_CURSOR_ARCHIVE_SHA256"])
     let source = URL(fileURLWithPath: try #require(env["COMPUTER_MCP_CURSOR_PLUGIN"]))
     let package = try PluginPackage.load(at: source)
+
+    // Each branch owns its own Host databases, worktrees, transport and process receipts.
+    async let stops = registeredStops(package)
+    async let startup = startupAndAuthority(package)
+    async let recovery = registeredStartupRecovery(package)
+    var details = try await stops
+    details["startup_cancellation"] = try await startup
+    details.merge(try await recovery) { _, value in value }
+    let cases = [
+      "dual-authority", "cold-warm-ownership", "seatbelt-boundaries", "ordinary-cancel",
+      "native-result-races", "pending-answer-cancel", "forced-stop-isolation", "cleanup",
+      "startup-cancellation", "lost-start-reply", "pending-start-closure",
+    ]
+    try writeCursorEvidence("VENDOR_STOP", cases: cases, details: details)
+  }
+
+  private func startupAndAuthority(_ package: PluginPackage) async throws
+    -> sending [String: Any]
+  {
+    let startup = try await registeredStartupCancellation(package)
+    try await requireRegisteredDenials(package)
+    return startup
+  }
+
+  private func requireRegisteredDenials(_ package: PluginPackage) async throws {
     for (caller, provider) in [(1, true), (2, false)] {
-      try await withCursor(package, caller: caller, provider: provider) { h in
+      try await withCursor(package, caller: caller, provider: provider, installArchive: true) { h in
         try await h.discover()
         let before = h.mcpObservations.members.count
         let hostBefore = h.base.observations.members.count
@@ -46,10 +71,12 @@ struct CursorSourceIntegrationTests {
         )
       }
     }
+  }
 
+  private func registeredStops(_ package: PluginPackage) async throws -> sending [String: Any] {
     var measured: [[String: Any]] = []
     var nativeStops: [[String: Any]] = []
-    try await withCursor(package) { h in
+    try await withCursor(package, installArchive: true) { h in
       try await h.discover()
       let baseline = h.mcpObservations.members.count
       let hostBaseline = h.base.observations.members.count
@@ -269,22 +296,15 @@ struct CursorSourceIntegrationTests {
       try #require(actualCancels == correlations.map(\.event))
       nativeStops = correlations.map(\.receipt)
     }
-    let evidence = URL(fileURLWithPath: try #require(env["COMPUTER_MCP_CURSOR_CASES"]))
-    let cases = [
-      "dual-authority", "cold-warm-ownership", "seatbelt-boundaries", "ordinary-cancel",
-      "native-result-races", "pending-answer-cancel", "forced-stop-isolation", "cleanup",
-      "startup-cancellation", "lost-start-reply", "pending-start-closure",
-    ]
-    var details: [String: Any] = ["acquisitions": measured, "native_stops": nativeStops]
-    details["startup_cancellation"] = try await registeredStartupCancellation(package)
-    details["lost_start_reply"] = try await registeredLostStartReply(package)
-    details["pending_start_closure"] = try await registeredPendingStartClosure(package)
-    details["kind"] = "deterministic"
-    details["tests_executed"] = 1
-    let runID = try #require(env["COMPUTER_MCP_CURSOR_RUN_ID"])
-    details["run_id"] = runID
-    details["cases"] = cases
-    try JSONSerialization.data(withJSONObject: details).write(to: evidence, options: .atomic)
+    return ["acquisitions": measured, "native_stops": nativeStops]
+  }
+
+  private func registeredStartupRecovery(_ package: PluginPackage) async throws
+    -> sending [String: Any]
+  {
+    let lost = try await registeredLostStartReply(package)
+    let closure = try await registeredPendingStartClosure(package)
+    return ["lost_start_reply": lost, "pending_start_closure": closure]
   }
 
   private func registeredStartupCancellation(_ package: PluginPackage) async throws
@@ -292,7 +312,7 @@ struct CursorSourceIntegrationTests {
   {
     var evidence: [String: Any] = [:]
     for withdraw in [false, true] {
-      try await withCursor(package, observeStartup: true) { h in
+      try await withCursor(package, installArchive: true, observeStartup: true) { h in
         try await h.discover()
         let b = try await h.open()
         let bRoot = try h.lastWorkload()
@@ -410,7 +430,7 @@ struct CursorSourceIntegrationTests {
 
   private func registeredLostStartReply(_ package: PluginPackage) async throws -> [String: Any] {
     var evidence: [String: Any] = [:]
-    try await withCursor(package, observeStartup: true) { h in
+    try await withCursor(package, installArchive: true, observeStartup: true) { h in
       try await h.discover()
       let b = try await h.open()
       let bRoot = try h.lastWorkload()
@@ -502,7 +522,7 @@ struct CursorSourceIntegrationTests {
   {
     var evidence: [String: Any] = [:]
     for dispatched in [false, true] {
-      try await withCursor(package, observeStartup: true) { h in
+      try await withCursor(package, installArchive: true, observeStartup: true) { h in
         try await h.discover()
         _ = try await h.open()
         let sibling = try h.lastWorkload()
@@ -588,7 +608,8 @@ struct CursorSourceIntegrationTests {
     let sandbox = try #require(package.manifest.sandbox)
     try #require(!sandbox.fullAccess && sandbox.readExceptions == nil)
     try #require(
-      sandbox.network == .custom(hosts: ["api2.cursor.sh", "api5.cursor.sh"], includeTrusted: false))
+      sandbox.network
+        == .custom(hosts: ["api2.cursor.sh", "api5.cursor.sh"], includeTrusted: false))
     let requirements = try PluginContributionRequirements(
       sourceDigest: PluginStore.manifestDigest(package.manifest),
       declarations: .init(package.manifest), componentID: "acp")
@@ -826,17 +847,28 @@ struct CursorSourceIntegrationTests {
           ["session": .string(secondSession), "prompt": .string("must not run")], gateway: second))
       try await h.requireWorktreeRootsJoined(Array(remainingExecutions.keys))
     }
-    let evidence = URL(fileURLWithPath: try #require(env["COMPUTER_MCP_CURSOR_CASES"]))
-    try JSONSerialization.data(withJSONObject: [
-      "kind": "deterministic", "tests_executed": 1,
-      "run_id": try #require(env["COMPUTER_MCP_CURSOR_RUN_ID"]),
-      "cases": [
+    try writeCursorEvidence(
+      "SOURCE",
+      cases: [
         "package", "declarations", "dual-authority", "cli", "mcp", "skills", "worktree",
         "container", "boundaries", "continuation", "cancellation", "scoped-revocation",
         "host-removal", "cleanup",
-      ],
-    ]).write(to: evidence, options: .atomic)
+      ])
   }
+}
+
+private func writeCursorEvidence(
+  _ suite: String, cases: [String], details: [String: Any] = [:]
+) throws {
+  let env = ProcessInfo.processInfo.environment
+  let path = try #require(env["COMPUTER_MCP_CURSOR_\(suite)_CASES"])
+  var evidence = details
+  evidence["kind"] = "deterministic"
+  evidence["tests_executed"] = 1
+  evidence["run_id"] = try #require(env["COMPUTER_MCP_CURSOR_\(suite)_RUN_ID"])
+  evidence["cases"] = cases
+  try JSONSerialization.data(withJSONObject: evidence).write(
+    to: URL(fileURLWithPath: path), options: .atomic)
 }
 
 private func cursorWorkingDirectory(_ reported: String, matches selected: URL) throws {
@@ -900,10 +932,12 @@ private func cursorDenied(_ value: JSONValue) throws {
 }
 private func withCursor(
   _ package: PluginPackage, caller: Int = 2, provider: Bool = true,
-  use: Bool = true, observeStartup: Bool = false, body: (CursorHarness) async throws -> Void
+  use: Bool = true, installArchive: Bool = false, observeStartup: Bool = false,
+  body: (CursorHarness) async throws -> Void
 ) async throws {
   let h = try await CursorHarness.make(
-    package, caller: caller, provider: provider, use: use, observeStartup: observeStartup)
+    package, caller: caller, provider: provider, use: use, installArchive: installArchive,
+    observeStartup: observeStartup)
   do { try await body(h) } catch {
     do { try await h.close() } catch { Issue.record("Cursor cleanup failed: \(error)") }
     throw error
@@ -970,7 +1004,8 @@ private final class CursorHarness: @unchecked Sendable {
     self.owner = owner
   }
   static func make(
-    _ package: PluginPackage, caller: Int, provider: Bool, use: Bool, observeStartup: Bool
+    _ package: PluginPackage, caller: Int, provider: Bool, use: Bool, installArchive: Bool,
+    observeStartup: Bool
   ) async throws -> CursorHarness {
     let base = try FixedHostFixture(fullAccess: false, lifecycle: true)
     let lifecycle = GatewayStandaloneGenerations(base.runtime)
@@ -1047,7 +1082,8 @@ private final class CursorHarness: @unchecked Sendable {
       let env = ProcessInfo.processInfo.environment
       let origin: PluginSource
       let registered: PluginStoreSnapshot
-      if let archive = env["COMPUTER_MCP_CURSOR_ARCHIVE"] {
+      if installArchive {
+        let archive = try #require(env["COMPUTER_MCP_CURSOR_ARCHIVE"])
         let installed = try await store.installArchive(
           at: URL(fileURLWithPath: archive),
           expectedSHA256: try #require(env["COMPUTER_MCP_CURSOR_ARCHIVE_SHA256"]),

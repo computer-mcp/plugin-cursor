@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import xml.etree.ElementTree as ET
 
 FIXTURE = "CursorSourceIntegrationTests.swift"
 CASES = {
@@ -37,7 +38,8 @@ INPUTS = (
     "tests/Fixtures/vendor.py", "tests/Fixtures/vendor_start_transport.py",
     "scripts/validate_host_source.py",
     "bin/cursor-mcp-adapter", "bin/plugin_runtime.py", "cli-tree.json",
-    "bin/cursor_vendor_execution.py", "cursor-vendor-execution.json", "scripts/build_package.py",
+    "bin/cursor_vendor_execution.py", "cursor-vendor-execution.json",
+    "scripts/build_package.py", "scripts/validate_host.py",
 )
 
 
@@ -111,7 +113,7 @@ def validate_locations(host, plugin, output):
     return output
 
 
-def run_process(command, cwd, environment, log, timeout):
+def run_process(command, cwd, environment, log, timeout, *, exit_codes=(0,)):
     """Bound execution/output and reap the driver-owned command group on every exit."""
     with log.open("wb") as stream:
         process = subprocess.Popen(
@@ -126,7 +128,7 @@ def run_process(command, cwd, environment, log, timeout):
                 if log.stat().st_size > 32 * 1024 * 1024:
                     raise RuntimeError("Command exceeded its 32 MiB output bound")
                 time.sleep(0.05)
-            if process.returncode:
+            if process.returncode not in exit_codes:
                 raise RuntimeError(f"Command exited {process.returncode}; inspect {log}")
         except BaseException as error:
             failure = error
@@ -146,6 +148,7 @@ def run_process(command, cwd, environment, log, timeout):
             raise failure
         if log.stat().st_size > 32 * 1024 * 1024:
             raise RuntimeError("Command exceeded its 32 MiB output bound")
+        return process.returncode
 
 
 def extract_source(archive, destination):
@@ -185,6 +188,8 @@ def export_source(root, sha, destination, environment, output):
 
 
 def validate_evidence(observed, run_id, expected_cases=CASES):
+    if not isinstance(observed, dict):
+        raise ValueError("Consumer case evidence must be an object")
     cases = observed.get("cases")
     if (observed.get("kind") != "deterministic" or observed.get("run_id") != run_id
             or type(observed.get("tests_executed")) is not int or observed["tests_executed"] < 1
@@ -302,33 +307,105 @@ def validate_start_recovery(lost, closure):
             raise ValueError(f"Private channel closure did not confirm cleanup {key}")
 
 
+def swift_test_results(report, suites, exit_code):
+    if report.stat().st_size > 65536:
+        raise ValueError("Swift test report exceeds its bound")
+    try:
+        root = ET.parse(report).getroot()
+    except ET.ParseError as error:
+        raise ValueError("Invalid Swift test report") from error
+    expected = {SELECTORS[suite].split("/")[1] + "()": suite for suite in suites}
+    results = {}
+    for row in root.findall(".//testcase"):
+        suite = expected.get(row.get("name"))
+        if (suite is None or suite in results
+                or row.get("classname") != "ComputerMCPMacOSTests.CursorSourceIntegrationTests"
+                or row.find("skipped") is not None):
+            raise ValueError("Swift test report did not match the selected cases")
+        results[suite] = row.find("failure") is None and row.find("error") is None
+    if results.keys() != set(suites) or exit_code != int(not all(results.values())):
+        raise ValueError("Swift test report did not account for the runner result")
+    return results
+
+
+def verify_suite(suite, evidence, result):
+    if evidence.stat().st_size > 65536:
+        raise ValueError("Case evidence exceeds its bound")
+    observed = json.loads(evidence.read_text())
+    validate_evidence(observed, result["run_id"], VENDOR_CASES if suite == "vendor-stop" else CASES)
+    if observed["tests_executed"] != 1:
+        raise ValueError("Case evidence count differs from the Swift test report")
+    if suite == "vendor-stop":
+        acquisitions = observed.get("acquisitions")
+        validate_acquisitions(acquisitions)
+        native_stops = observed.get("native_stops")
+        validate_native_stops(native_stops, acquisitions)
+        startup = observed.get("startup_cancellation")
+        validate_startup_cancellation(startup)
+        lost = observed.get("lost_start_reply")
+        closure = observed.get("pending_start_closure")
+        validate_start_recovery(lost, closure)
+        result.update(
+            acquisitions=acquisitions, native_stops=native_stops, startup_cancellation=startup,
+            lost_start_reply=lost, pending_start_closure=closure)
+    result["cases"] = sorted(observed["cases"])
+    result["tests_executed"] = observed["tests_executed"]
+
+
+def verify_packaged_identity(host, plugin, scratch, archive, environment, output):
+    bin_path = subprocess.check_output(
+        ["/usr/bin/swift", "build", "--build-system", "native", "--scratch-path", str(scratch),
+         "--show-bin-path"], cwd=host, env=environment, stderr=subprocess.PIPE,
+        text=True, timeout=15).strip()
+    worker = (Path(bin_path) / "computer-mcp").resolve(strict=True)
+    if not worker.is_relative_to(scratch):
+        raise ValueError("Archive worker is outside the run's Host build")
+    host_version = json.loads((host / "Version.json").read_text())["version"]
+    run_process(
+        [sys.executable, "-B", str(plugin / "scripts/validate_host.py"),
+         "--host", str(worker), "--expected-host-version", host_version,
+         "--archive", str(archive), "--output", str(output / "archive")],
+        plugin, environment, output / "archive-validation.log", 120)
+
+
 def run(args):
     output = validate_locations(args.host_source, args.plugin_source, args.output)
     verify_source(args.host_source, args.host_sha)
     verify_source(args.plugin_source, args.plugin_sha)
-    suite = args.suite
+    suites = tuple(SELECTORS) if args.suite == "both" else (args.suite,)
     before = {name: digest(args.plugin_source / name) for name in INPUTS}
     output.mkdir(parents=True)
     host = output / "host-source"
     plugin = output / "plugin-source"
-    evidence = output / "cases.json"
-    run_id = os.urandom(16).hex()
-    result = {
-        "host_sha": args.host_sha, "plugin_sha": args.plugin_sha, "suite": suite,
-        "inputs_sha256": before, "run_id": run_id, "kind": "deterministic",
-        "native_verified": False, "python": sys.executable, "python_sha256": digest(Path(sys.executable)), "status": "failed", "cleanup": "pending",
+    scratch = output / "build"
+    packages = output / "package"
+    report = output / "swift-test.xml"
+    log = output / "swift-test.log"
+    results = {}
+    suite_outputs = {suite: output / suite if len(suites) > 1 else output for suite in suites}
+    common_result = {
+        "host_sha": args.host_sha, "plugin_sha": args.plugin_sha, "inputs_sha256": before,
+        "kind": "deterministic", "native_verified": False, "python": sys.executable,
+        "python_sha256": digest(Path(sys.executable)), "status": "failed", "cleanup": "pending",
     }
     environment = dict(os.environ)
-    # No implicit Cursor source, target or evidence selection from the parent session.
+    # Bind the fixture and native archive worker to this run's staged sources and build.
     for key in list(environment):
-        if key.startswith("COMPUTER_MCP_CURSOR_"):
+        if key.startswith("COMPUTER_MCP_CURSOR_") or key == "COMPUTER_MCP_TEST_GATEWAY_EXECUTABLE":
             del environment[key]
     environment.update({
         "COMPUTER_MCP_CURSOR_PLUGIN": str(plugin),
-        "COMPUTER_MCP_CURSOR_CASES": str(evidence),
-        "COMPUTER_MCP_CURSOR_RUN_ID": run_id,
         "COMPUTER_MCP_CURSOR_PYTHON": sys.executable,
     })
+    for suite, directory in suite_outputs.items():
+        if directory != output:
+            directory.mkdir()
+        run_id = os.urandom(16).hex()
+        results[suite] = dict(common_result, suite=suite, run_id=run_id)
+        prefix = "COMPUTER_MCP_CURSOR_" + suite.upper().replace("-", "_")
+        environment[prefix + "_CASES"] = str(directory / "cases.json")
+        environment[prefix + "_RUN_ID"] = run_id
+    failures = []
     try:
         export_source(args.host_source, args.host_sha, host, environment, output)
         export_source(args.plugin_source, args.plugin_sha, plugin, environment, output)
@@ -340,57 +417,67 @@ def run(args):
             raise ValueError("Host does not provide the required macOS test target")
         with target.open("xb") as destination:
             destination.write((plugin / INPUTS[1]).read_bytes())
-        if suite == "vendor-stop":
-            packages = output / "package"
+        if "vendor-stop" in suites:
             run_process(
                 [sys.executable, "-B", str(plugin / "scripts/build_package.py"), str(packages)],
                 plugin, environment, output / "package-build.log", 30)
             archive = packages / "cursor.zip"
-            result["archive_sha256"] = digest(archive)
+            archive_sha256 = digest(archive)
+            results["vendor-stop"]["archive_sha256"] = archive_sha256
             environment["COMPUTER_MCP_CURSOR_ARCHIVE"] = str(archive)
-            environment["COMPUTER_MCP_CURSOR_ARCHIVE_SHA256"] = result["archive_sha256"]
-        run_process(
-            ["/usr/bin/swift", "test", "--build-system", "native", "--scratch-path",
-             str(output / "build"), "--no-parallel", "--filter", SELECTORS[suite]],
-            host, environment, output / "swift-test.log", args.timeout)
-        if evidence.stat().st_size > 65536:
-            raise ValueError("Case evidence exceeds its bound")
-        observed = json.loads(evidence.read_text())
-        validate_evidence(observed, run_id, VENDOR_CASES if suite == "vendor-stop" else CASES)
-        if suite == "vendor-stop":
-            acquisitions = observed.get("acquisitions")
-            validate_acquisitions(acquisitions)
-            result["acquisitions"] = acquisitions
-            result["native_stops"] = observed.get("native_stops")
-            validate_native_stops(result["native_stops"], acquisitions)
-            result["startup_cancellation"] = observed.get("startup_cancellation")
-            validate_startup_cancellation(result["startup_cancellation"])
-            result["lost_start_reply"] = observed.get("lost_start_reply")
-            result["pending_start_closure"] = observed.get("pending_start_closure")
-            validate_start_recovery(result["lost_start_reply"], result["pending_start_closure"])
-        if {name: digest(args.plugin_source / name) for name in INPUTS} != before:
-            raise ValueError("Source input changed during verification")
-        result["cases"] = sorted(observed["cases"])
-        result["tests_executed"] = observed["tests_executed"]
-        result["status"] = "passed"
+            environment["COMPUTER_MCP_CURSOR_ARCHIVE_SHA256"] = archive_sha256
+        command = [
+            "/usr/bin/swift", "test", "--build-system", "native", "--disable-index-store",
+            "--force-resolved-versions", "--scratch-path", str(scratch), "--disable-xctest",
+            "--xunit-output", str(report),
+            "--parallel" if len(suites) > 1 else "--no-parallel",
+        ]
+        for suite in suites:
+            command.extend(["--filter", SELECTORS[suite]])
+        exit_code = run_process(command, host, environment, log, args.timeout, exit_codes=(0, 1))
+        if exit_code and not report.is_file():
+            raise RuntimeError(f"Swift build or test runner failed; inspect {log}")
+        swift_results = swift_test_results(report, suites, exit_code)
+        for suite, result in results.items():
+            try:
+                if not swift_results[suite]:
+                    raise ValueError(f"Swift test failed; inspect {log}")
+                directory = suite_outputs[suite]
+                verify_suite(suite, directory / "cases.json", result)
+                if suite == "vendor-stop":
+                    verify_packaged_identity(host, plugin, scratch, archive, environment, directory)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                result["error"] = str(error)
+                failures.append(f"{suite}: {error}")
+            else:
+                result["status"] = "passed"
     finally:
         # Logs/case evidence survive; all exported sources and build output are owned here.
-        for path in (host, plugin, output / "build", output / "package"):
-            if path.is_symlink():
-                raise RuntimeError("Run-owned cleanup target was replaced by a symlink")
-            if path.exists():
-                shutil.rmtree(path)
-        result["cleanup"] = ("confirmed" if result["status"] == "passed"
-                             else "exports-removed; fixture-process-cleanup-unverified")
         try:
+            for path in (host, plugin, scratch, packages):
+                if path.is_symlink():
+                    raise RuntimeError("Run-owned cleanup target was replaced by a symlink")
+                if path.exists():
+                    shutil.rmtree(path)
+            for result in results.values():
+                result["cleanup"] = ("confirmed" if result.get("tests_executed") == 1
+                                     else "exports-removed; fixture-process-cleanup-unverified")
             verify_source(args.host_source, args.host_sha)
             verify_source(args.plugin_source, args.plugin_sha)
+            if {name: digest(args.plugin_source / name) for name in INPUTS} != before:
+                raise ValueError("Source input changed during verification")
         except BaseException:
-            result["status"] = "failed"
+            for result in results.values():
+                result["status"] = "failed"
             raise
         finally:
-            (output / "receipt.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    print(json.dumps({"receipt": str(output / "receipt.json"), "status": "passed"}))
+            for suite, result in results.items():
+                receipt = suite_outputs[suite] / "receipt.json"
+                receipt.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    if failures:
+        raise ValueError("; ".join(failures))
+    for suite, directory in suite_outputs.items():
+        print(json.dumps({"suite": suite, "receipt": str(directory / "receipt.json"), "status": "passed"}))
 
 
 def main(argv=None):
@@ -401,7 +488,7 @@ def main(argv=None):
     parser.add_argument("--plugin-sha", required=True, type=revision)
     parser.add_argument("--output", required=True, type=Path,
                         help="fresh absolute directory outside both source checkouts and their ancestors")
-    parser.add_argument("--suite", choices=SELECTORS, default="source")
+    parser.add_argument("--suite", choices=(*SELECTORS, "both"), default="source")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= 1800:

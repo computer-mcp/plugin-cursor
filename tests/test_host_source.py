@@ -161,7 +161,7 @@ class HostSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             output = root / 'run'
-            args = SimpleNamespace(host_source=root / 'host', plugin_source=ROOT, suite='source',
+            args = SimpleNamespace(host_source=root / 'host', plugin_source=ROOT, suite='both',
                                    host_sha='a' * 40, plugin_sha='b' * 40, output=output, timeout=3)
             def export(root, sha, destination, environment, work):
                 destination.mkdir()
@@ -171,25 +171,81 @@ class HostSourceTests(unittest.TestCase):
                     for name in driver.INPUTS:
                         target = destination / name; target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(ROOT / name, target)
-            def execute(command, cwd, environment, log, timeout):
+            def execute(command, cwd, environment, log, timeout, *, exit_codes=(0,)):
+                if command[0] == sys.executable:
+                    self.assertEqual(cwd, output / 'plugin-source')
+                    packages = Path(command[-1])
+                    packages.mkdir()
+                    (packages / 'cursor.zip').write_bytes(b'archive')
+                    return 0
+
                 self.assertEqual(cwd, output / 'host-source')
-                self.assertEqual(command[-1], 'CursorSourceIntegrationTests/sourceConsumer')
+                self.assertEqual(command[-4:], ['--filter', driver.SELECTORS['source'],
+                                               '--filter', driver.SELECTORS['vendor-stop']])
+                self.assertIn('--parallel', command)
+                self.assertEqual(exit_codes, (0, 1))
                 self.assertTrue((cwd / 'Tests/ComputerMCPMacOSTests' / driver.FIXTURE).is_file())
                 self.assertEqual(environment['COMPUTER_MCP_CURSOR_PLUGIN'], str(output / 'plugin-source'))
+                self.assertNotIn('COMPUTER_MCP_TEST_GATEWAY_EXECUTABLE', environment)
+                self.assertEqual(
+                    environment['COMPUTER_MCP_CURSOR_ARCHIVE_SHA256'],
+                    driver.digest(output / 'package' / 'cursor.zip'))
+                self.assertNotEqual(environment['COMPUTER_MCP_CURSOR_SOURCE_RUN_ID'],
+                                    environment['COMPUTER_MCP_CURSOR_VENDOR_STOP_RUN_ID'])
+                self.assertEqual(environment['COMPUTER_MCP_CURSOR_VENDOR_STOP_CASES'],
+                                 str(output / 'vendor-stop' / 'cases.json'))
                 (output / 'build').mkdir()
-                Path(environment['COMPUTER_MCP_CURSOR_CASES']).write_text(json.dumps({
-                    'kind': 'deterministic', 'run_id': environment['COMPUTER_MCP_CURSOR_RUN_ID'],
+                Path(environment['COMPUTER_MCP_CURSOR_SOURCE_CASES']).write_text(json.dumps({
+                    'kind': 'deterministic', 'run_id': environment['COMPUTER_MCP_CURSOR_SOURCE_RUN_ID'],
                     'tests_executed': 1, 'cases': sorted(driver.CASES)}))
-            with patch.object(driver, 'verify_source'), patch.object(driver, 'export_source', side_effect=export), patch.object(driver, 'run_process', side_effect=execute):
-                driver.run(args)
-            receipt = json.loads((output / 'receipt.json').read_text())
+                (output / 'swift-test.xml').write_text("""
+                    <testsuites><testsuite>
+                      <testcase classname="ComputerMCPMacOSTests.CursorSourceIntegrationTests"
+                                name="sourceConsumer()" />
+                      <testcase classname="ComputerMCPMacOSTests.CursorSourceIntegrationTests"
+                                name="registeredVendorStop()"><failure /></testcase>
+                    </testsuite></testsuites>
+                """)
+                return 1
+
+            with (patch.dict(os.environ, {'COMPUTER_MCP_TEST_GATEWAY_EXECUTABLE': '/other/host'}),
+                  patch.object(driver, 'verify_source'),
+                  patch.object(driver, 'export_source', side_effect=export) as exports,
+                  patch.object(driver, 'run_process', side_effect=execute) as commands):
+                with self.assertRaisesRegex(ValueError, 'vendor-stop: Swift test failed'):
+                    driver.run(args)
+            self.assertEqual(exports.call_count, 2)
+            self.assertEqual(commands.call_count, 2)
+            receipt = json.loads((output / 'source' / 'receipt.json').read_text())
             self.assertEqual(receipt['host_sha'], args.host_sha)
             self.assertEqual(receipt['plugin_sha'], args.plugin_sha)
             self.assertEqual(receipt['status'], 'passed')
             self.assertEqual(receipt['tests_executed'], 1)
             self.assertEqual(receipt['cleanup'], 'confirmed')
             self.assertFalse(receipt['native_verified'])
-            for name in ('host-source', 'plugin-source', 'build'): self.assertFalse((output / name).exists())
+            failed = json.loads((output / 'vendor-stop' / 'receipt.json').read_text())
+            self.assertNotEqual(failed['run_id'], receipt['run_id'])
+            self.assertEqual(failed['status'], 'failed')
+            self.assertNotIn('tests_executed', failed)
+            for name in ('host-source', 'plugin-source', 'build', 'package'):
+                self.assertFalse((output / name).exists())
+
+    def test_swift_report_requires_exact_selected_completed_tests(self):
+        source = ('<testcase classname="ComputerMCPMacOSTests.CursorSourceIntegrationTests" '
+                  'name="sourceConsumer()"/>')
+        with tempfile.TemporaryDirectory() as temp:
+            report = Path(temp) / 'swift-test.xml'
+            report.write_text(f'<testsuites>{source}</testsuites>')
+            self.assertEqual(driver.swift_test_results(report, ('source',), 0), {'source': True})
+            with self.assertRaisesRegex(ValueError, 'runner result'):
+                driver.swift_test_results(report, ('source', 'vendor-stop'), 0)
+            with self.assertRaisesRegex(ValueError, 'runner result'):
+                driver.swift_test_results(report, ('source',), 1)
+            for rows in (source + source, source.replace('/>', '><skipped/></testcase>'),
+                         source.replace('ComputerMCPMacOSTests.', 'SomeOtherTarget.')):
+                report.write_text(f'<testsuites>{rows}</testsuites>')
+                with self.assertRaisesRegex(ValueError, 'selected cases'):
+                    driver.swift_test_results(report, ('source',), 0)
 
     def test_bounded_command_failure_and_timeout(self):
         with tempfile.TemporaryDirectory() as temp:
