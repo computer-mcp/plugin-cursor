@@ -47,10 +47,7 @@ jobs:
             https://github.com/computer-mcp/computer-mcp.git "$host_sha"
           git -C "$host_source" checkout --detach "$host_sha"
           test "$(git -C "$host_source" rev-parse HEAD)" = "$host_sha"
-          python3 -B scripts/validate_host_source.py --suite both \
-            --host-source "$host_source" --host-sha "$host_sha" \
-            --plugin-source "$PWD" --plugin-sha "$plugin_sha" \
-            --output "$RUNNER_TEMP/host-consumer" --timeout 1200
+          sh "scripts/test-interop.sh" "$host_source" "$host_sha" "$RUNNER_TEMP/host-consumer"
           printf 'commit=%s\n' "$plugin_sha" >> "$GITHUB_OUTPUT"
       - name: Retain consumer evidence
         if: always()

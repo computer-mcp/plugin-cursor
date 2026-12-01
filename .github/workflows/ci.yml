@@ -85,7 +85,7 @@ jobs:
             changes=$(git diff --name-only --no-renames "$BASE" HEAD -- \
               bin/ skills/ Examples/ computer-mcp-plugin.toml cli-tree.json \
               cursor-vendor-execution.json scripts/build_package.py \
-              scripts/validate_host.py scripts/validate_host_source.py \
+              scripts/validate_host.py scripts/validate_host_source.py scripts/test-interop.sh \
               tests/Fixtures/ tests/Interop/ .github/computer-mcp-host.sha .github/workflows/ci.yml \
               .github/workflows/host-interop.yml .github/workflows/release.yml)
             if [[ -z "$changes" ]]; then required=false; fi
