@@ -3,19 +3,24 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 
 def check():
     if sys.version_info >= (3, 13):
         raise AssertionError('This check must run on Python older than 3.13')
-    entrypoints = list((Path(__file__).resolve().parent.parent / 'bin').glob('*-mcp-adapter'))
-    assert len(entrypoints) == 1
+    root = Path(__file__).resolve().parent.parent
     with tempfile.TemporaryDirectory() as directory:
+        subprocess.run(
+            [sys.executable, '-B', str(root / 'scripts/build_package.py'), directory],
+            stdout=subprocess.DEVNULL, check=True, timeout=5)
+        with zipfile.ZipFile(Path(directory) / 'cursor.zip') as archive:
+            entrypoint = archive.extract('bin/cursor-mcp-adapter', directory)
         marker = Path(directory) / 'vendor-started'
         vendor = Path(directory) / 'vendor'
         vendor.write_text('#!/bin/sh\n: > "' + str(marker) + '"\n')
         vendor.chmod(0o755)
-        result = subprocess.run([sys.executable, str(entrypoints[0]), '--executable', str(vendor)],
+        result = subprocess.run([sys.executable, entrypoint, '--executable', str(vendor)],
                                 input=b'', capture_output=True, timeout=5, cwd=directory)
         assert result.returncode != 0
         assert b'Python 3.13+' in result.stderr, result.stderr

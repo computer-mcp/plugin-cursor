@@ -1,8 +1,8 @@
 """Bounded numeric validation must not silently admit nonfinite values."""
 import sys
 import unittest
-from support import ROOT
-sys.path.insert(0, str(ROOT / 'bin'))
+from support import packaged_root
+sys.path.insert(0, str(packaged_root() / 'bin'))
 from plugin_runtime import Failure, decoded, validate
 
 class JSONTests(unittest.TestCase):

@@ -1,0 +1,71 @@
+name: Host interoperability
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Plugin revision to check out
+        required: true
+        type: string
+    outputs:
+      commit:
+        description: Full plugin commit validated against the pinned Host
+        value: ${{ jobs.host-consumer.outputs.commit }}
+permissions:
+  contents: read
+jobs:
+  host-consumer:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.14'
+      - run: python3 -B -m unittest discover -s tests/Interop -p 'test_*.py'
+      - name: Verify the consumer against pinned Host source
+        id: verify
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_ASKPASS: /usr/bin/false
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_ALLOW_PROTOCOL: file:https
+        run: |
+          host_sha=$(cat .github/computer-mcp-host.sha)
+          [[ "$host_sha" =~ ^[0-9a-f]{40}$ && "$host_sha" != 0000000000000000000000000000000000000000 ]]
+          plugin_sha=$(git rev-parse HEAD)
+          [[ "$plugin_sha" =~ ^[0-9a-f]{40}$ ]]
+          host_source="$RUNNER_TEMP/computer-mcp-host"
+          git init "$host_source"
+          git -C "$host_source" -c credential.helper= fetch --no-tags --depth=1 \
+            https://github.com/computer-mcp/computer-mcp.git "$host_sha"
+          git -C "$host_source" checkout --detach "$host_sha"
+          test "$(git -C "$host_source" rev-parse HEAD)" = "$host_sha"
+          python3 -B scripts/validate_host_source.py --suite both \
+            --host-source "$host_source" --host-sha "$host_sha" \
+            --plugin-source "$PWD" --plugin-sha "$plugin_sha" \
+            --output "$RUNNER_TEMP/host-consumer" --timeout 1200
+          printf 'commit=%s\n' "$plugin_sha" >> "$GITHUB_OUTPUT"
+      - name: Retain consumer evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: cursor-host-consumer-${{ steps.verify.outputs.commit || github.run_id }}
+          path: |
+            ${{ runner.temp }}/host-consumer/*/receipt.json
+            ${{ runner.temp }}/host-consumer/*/cases.json
+            ${{ runner.temp }}/host-consumer/vendor-stop/archive-validation.log
+            ${{ runner.temp }}/host-consumer/vendor-stop/archive/*.json
+            ${{ runner.temp }}/host-consumer/host-source-export.log
+            ${{ runner.temp }}/host-consumer/plugin-source-export.log
+            ${{ runner.temp }}/host-consumer/package-build.log
+            ${{ runner.temp }}/host-consumer/swift-test.log
+            ${{ runner.temp }}/host-consumer/swift-test.xml
+          if-no-files-found: ignore
+          retention-days: 14

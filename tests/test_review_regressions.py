@@ -52,14 +52,6 @@ class ReviewRegressions(unittest.TestCase):
                 if session.pending:return next(iter(session.pending))
             time.sleep(.001)
         self.fail('Native request did not become pending')
-    def test_close_during_version_probe_prevents_later_native_launch(self):
-        session=adapter.Session('handle','/unused','manual');job=Job()
-        def verify(*_):session.close()
-        with patch.object(adapter,'verify_version',side_effect=verify),patch.object(adapter,'Process') as process:
-            with self.assertRaises(Failure) as error:session.open({},job)
-            self.assertEqual(error.exception.code,'cancelled')
-            process.assert_not_called()
-
     def test_missing_version_assertion_prevents_native_launch(self):
         for tree in ({}, {'executable_checks': []},
                      {'executable_checks': [{'args': ['--help'], 'stdout': 'usage\n'}]},

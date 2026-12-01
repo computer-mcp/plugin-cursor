@@ -1,14 +1,15 @@
 import tempfile
 import tomllib
 import unittest
-from support import Client, ROOT
+from support import Client, packaged_root
 
 READ = {'cursor.acp.session.prompt.result', 'cursor.acp.session.list', 'cursor.acp.events.read', 'cursor.acp.requests.list'}
 
 class DeclarationTests(unittest.TestCase):
     def test_manifest_matches_actual_catalog(self):
-        manifest = tomllib.loads((ROOT / 'computer-mcp-plugin.toml').read_text())
-        self.assertEqual(manifest['permissions'], [{'id': 'project', 'access': 'write', 'purpose': 'Open Cursor sessions and run requested project tasks and edits in owner-selected worktrees, including cancellation and native response delivery.'}])
+        manifest = tomllib.loads((packaged_root() / 'computer-mcp-plugin.toml').read_text())
+        self.assertEqual([(permission['id'], permission['access'])
+                          for permission in manifest['permissions']], [('project', 'write')])
         self.assertNotIn('host_service_contract', manifest['mcp'][0])
         mcp = manifest['mcp'][0]
         self.assertEqual(mcp['requirements'], {'project': 'write'})
@@ -26,7 +27,7 @@ class DeclarationTests(unittest.TestCase):
         self.assertEqual([c['id'] for c in manifest['skills']], ['cursor-agent'])
 
     def test_sandbox_requests_only_official_agent_api_hosts(self):
-        sandbox = tomllib.loads((ROOT / 'computer-mcp-plugin.toml').read_text())['sandbox']
+        sandbox = tomllib.loads((packaged_root() / 'computer-mcp-plugin.toml').read_text())['sandbox']
         self.assertEqual(set(sandbox), {'network', 'purpose'})
         self.assertTrue(sandbox['purpose'])
         self.assertEqual(sandbox['network'], {

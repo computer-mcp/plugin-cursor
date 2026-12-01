@@ -35,14 +35,17 @@ development control connection.
 ## Build
 
 ```sh
-python3 -m unittest discover -s tests -p 'test_*.py' -v
+python3 scripts/test_plugin.py /new/output/directory
 python3 scripts/validate_native.py --executable /absolute/path/to/agent
-python3 scripts/build_package.py /new/output/directory
 ```
 
 The builder produces `cursor.zip` and prints an ID/version/SHA-256 receipt. Identical source bytes produce identical archive bytes. It refuses to overwrite a different existing artifact. The archive contains the manifest, canonical CLI tree, vendor launch signature, adapters, Skills, examples, manuals and notices. It excludes tests, build scripts, local evidence, caches and credentials. Only executable entrypoints receive executable mode.
 
-CI runs deterministic fixture tests and packaging; it does not install a vendor or invoke a model. Native validation checks the actual version/help and required flags only. ACP initialization without authentication is a separate non-model protocol probe for Cursor. Full authenticated prompt execution remains a separately authorized acceptance run because it can consume subscription/API usage and perform vendor actions.
+The ordinary CI command builds the ZIP first and exercises its shipped adapter
+against deterministic peers with a clean environment. Native validation checks
+the actual version, help, and required flags. ACP initialization without
+authentication is a separate non-model protocol probe for Cursor. Full
+authenticated prompt execution remains a separately authorized acceptance run.
 
 ## Deterministic source consumer
 
@@ -56,6 +59,7 @@ socket or moving ref is used. The host test target must provide its
 committed `FixedHostFixture`, permission fixtures and standalone generation API.
 
 ```sh
+python3 -m unittest discover -s tests/Interop -p 'test_*.py'
 python3 scripts/validate_host_source.py --suite both \
   --host-source /absolute/path/to/host --host-sha FULL_HOST_SHA \
   --plugin-source /absolute/path/to/plugin-cursor --plugin-sha FULL_PLUGIN_SHA \

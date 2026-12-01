@@ -12,7 +12,14 @@ on:
         default: false
 permissions: {}
 jobs:
+  host-interop:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/host-interop.yml
+    with:
+      ref: ${{ inputs.ref }}
   release:
+    needs: host-interop
     permissions:
       contents: write
       actions: read
@@ -20,7 +27,9 @@ jobs:
     with:
       ref: ${{ inputs.ref }}
       publish: ${{ inputs.publish }}
-      build: python3 scripts/build_package.py
+      build: >-
+        test "$(git rev-parse HEAD)" = "${{ needs.host-interop.outputs.commit }}"
+        && python3 scripts/build_package.py
       ci_artifact: cursor-plugin-${commit}-3.13
   notify-catalog:
     needs: release

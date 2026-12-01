@@ -105,7 +105,7 @@ The [documentation index](docs/README.md) links the architecture, the interface,
 guide and the [release process](docs/Reference/Release.md). To validate a checkout:
 
 ```sh
-python3 -m unittest discover -s tests -p 'test_*.py' -v
+python3 scripts/test_plugin.py /new/output/directory
 python3 scripts/validate_native.py --executable /absolute/path/to/agent
 ```
 

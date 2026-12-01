@@ -11,6 +11,7 @@ import tempfile
 import tomllib
 import unittest
 import zipfile
+from support import PEER, clean_environment, packaged_root
 
 ROOT=Path(__file__).resolve().parent.parent
 spec=importlib.util.spec_from_file_location('build_package',ROOT/'scripts/build_package.py')
@@ -98,12 +99,38 @@ class PackageTests(unittest.TestCase):
             (cache/'arbitrary.pyc').write_bytes(b'not-release-content')
             (copy/'bin/.DS_Store').write_bytes(b'not-release-content')
             self.assertEqual(before,builder.package_bytes(copy)[0])
-    def test_cli_prompt_mapping_has_an_explicit_option_separator(self):
-        tree=json.loads((ROOT/'cli-tree.json').read_text())
-        for command in tree['commands']:
-            tokens=command.get('argv',[])
-            position=next((i for i,x in enumerate(tokens) if x.get('parameter')=='prompt'),None)
-            if position is not None:
-                self.assertEqual(tokens[position-1],{'kind':'literal','value':'--'})
+    def test_packaged_cli_binding_preserves_prompt_and_json_output(self):
+        package = packaged_root()
+        manifest = tomllib.loads((package / 'computer-mcp-plugin.toml').read_text())
+        [cli] = manifest['cli']
+        self.assertEqual(cli['id'], 'agent')
+        self.assertEqual(cli['executable'], {'dependency': 'cursor-agent'})
+        self.assertEqual(cli['tree']['kind'], 'file')
+        tree = json.loads((package / cli['tree']['path']).read_text())
+        print_command = next(command for command in tree['commands'] if command['id'] == 'print')
+        self.assertIs(print_command['executable'], True)
+        self.assertEqual(print_command['path'], [])
+        self.assertEqual(print_command['stdout'], 'json')
+        self.assertEqual([parameter['name'] for parameter in print_command['parameters']
+                          if parameter['required']], ['prompt'])
+        for parameter in print_command['parameters']:
+            if parameter['name'] != 'prompt':
+                self.assertIs(parameter.get('default', False), False)
+        tokens = print_command['argv']
+        self.assertEqual(tokens[-2:], [
+            {'kind': 'literal', 'value': '--'}, {'kind': 'positional', 'parameter': 'prompt'},
+        ])
+        argv = [token['value'] for token in tokens if token['kind'] == 'literal']
+        self.assertEqual(argv, ['-p', '--output-format=json', '--'])
+        prompt = "--leading 'quotes' 中文\nfixture"
+        with tempfile.TemporaryDirectory() as directory:
+            cwd = Path(directory).resolve()
+            env = clean_environment(cwd)
+            [version] = tree['executable_checks']
+            probe = subprocess.check_output([str(PEER), *version['args']], cwd=cwd, env=env, timeout=5)
+            self.assertEqual(probe.decode(), version['stdout'])
+            result = subprocess.check_output([str(PEER), *argv, prompt], cwd=cwd, env=env, timeout=5)
+            self.assertEqual(json.loads(result), {'argv': [*argv, prompt], 'cwd': str(cwd)})
+            self.assertEqual((cwd / 'cursor-cli-write').read_text(), 'written')
 
 if __name__=='__main__':unittest.main()

@@ -1,7 +1,6 @@
 """Exercise the packaged Cursor adapter on its private carrier and ordinary MCP."""
 
 import base64
-import io
 import json
 import os
 from pathlib import Path
@@ -14,14 +13,11 @@ import threading
 import time
 import unittest
 import uuid
-import zipfile
 
-from support import Client, ROOT
-from test_package import builder
+from support import Client, PEER, ROOT, SMOKE, clean_environment, packaged_root
 
 CAPABILITY = 'io.github.computer-mcp/vendor-execution-v1'
 METADATA = 'io.github.computer-mcp/work-invocation'
-PEER = ROOT / 'tests/Fixtures/vendor.py'
 START_TRANSPORT = ROOT / 'tests/Fixtures/vendor_start_transport.py'
 REFUSAL = 'vendor_effect_denied'
 
@@ -29,14 +25,17 @@ REFUSAL = 'vendor_effect_denied'
 class VendorFixture:
     """Drive the adapter contract with a local socket and a deterministic ACP peer."""
 
-    def __init__(self, home, answer_error, vendor_env=None):
+    def __init__(self, home, answer_error, vendor_env=None, *, settle_workload=True):
         self.socket, self.adapter_socket = socket.socketpair()
         self.home = home
         self.answer_error = answer_error
-        self.vendor_env = {'HOME': str(home), 'CURSOR_SOURCE_FIXTURE': '1', **(vendor_env or {})}
+        self.vendor_env = {**clean_environment(home), 'CURSOR_SOURCE_FIXTURE': '1',
+                           **(vendor_env or {})}
+        self.settle_workload = settle_workload
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.vendor = None
         self.turn = None
+        self.native_session = None
         self.answers = []
         self.retirements = 0
         self.launches = 0
@@ -68,7 +67,8 @@ class VendorFixture:
             result = {'probe': 'probe', 'workload': 'workload'}
         elif op == 'probe':
             completed = subprocess.run(
-                [sys.executable, str(PEER), '--version'], capture_output=True, timeout=3, check=True)
+                [sys.executable, str(PEER), '--version'], env=clean_environment(self.home),
+                capture_output=True, timeout=3, check=True)
             assert completed.stdout == b'2026.05.04-08e5280\n', completed
         elif op == 'launch':
             assert self.vendor is None
@@ -91,6 +91,7 @@ class VendorFixture:
             kind = request['kind']
             if kind == 'prompt':
                 self.turn = request['call']
+                self.native_session = message['params']['sessionId']
             if kind == 'answer' and self.answer_error == REFUSAL:
                 return {'error': REFUSAL}
             if kind in ('answer', 'housekeeping'):
@@ -100,13 +101,18 @@ class VendorFixture:
             if kind == 'answer' and self.answer_error:
                 return {'error': self.answer_error}
         elif op == 'stop':
-            result = {'turn': self.turn, 'dispatched': True, 'sent': False}
+            cancel = {'jsonrpc': '2.0', 'method': 'session/cancel',
+                      'params': {'sessionId': self.native_session}}
+            self.vendor.stdin.write(json.dumps(cancel).encode() + b'\n')
+            self.vendor.stdin.flush()
+            result = {'turn': self.turn, 'dispatched': True, 'sent': True}
         elif op == 'receipt':
             result = {'retired': self.vendor is None, 'probe': 'probe', 'workload': 'workload'}
         elif op == 'retire':
             self.retire()
             self.retirements += 1
-            result = {'retired': True, 'probe_settled': True, 'workload_settled': True}
+            result = {'retired': True, 'probe_settled': True,
+                      'workload_settled': self.settle_workload}
         else:
             assert op in ('ready', 'pending', 'finish', 'detach'), request
         return {'result': result}
@@ -138,20 +144,12 @@ class VendorFixture:
 
 
 class ManagedAdapterTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        stage = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(stage.cleanup)
-        cls.root = Path(stage.name)
-        with zipfile.ZipFile(io.BytesIO(builder.package_bytes(ROOT)[0])) as archive:
-            archive.extractall(cls.root)
-        cls.adapter = cls.root / 'bin/cursor-mcp-adapter'
-
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.adapter = packaged_root() / 'bin/cursor-mcp-adapter'
 
-    def managed(self, answer_error, *, transport=False, vendor_env=None):
-        host = VendorFixture(self.home, answer_error, vendor_env)
+    def managed(self, answer_error=None, *, transport=False, vendor_env=None, settle_workload=True):
+        host = VendorFixture(self.home, answer_error, vendor_env, settle_workload=settle_workload)
         self.addCleanup(host.close)
         fd = host.adapter_socket.fileno()
         bootstrap = (
@@ -291,18 +289,59 @@ class ManagedAdapterTests(unittest.TestCase):
         self.assertEqual(host.launches, 1)
         self.assertIsNone(host.vendor)
 
-    def test_packaged_standalone_and_missing_managed_negotiation(self):
-        environment = {'HOME': str(self.home), 'PATH': os.environ['PATH'], 'CURSOR_SOURCE_FIXTURE': '1'}
+    def test_managed_launch_without_host_negotiation_does_not_run_vendor(self):
+        environment = {**clean_environment(self.home), 'CURSOR_SOURCE_FIXTURE': '1'}
         missing = subprocess.run(
             [sys.executable, '-B', str(self.adapter), '--host-vendor-execution', '--executable', str(PEER)],
             env=environment, capture_output=True, timeout=5)
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn(b'Managed Cursor requires the Host vendor channel', missing.stderr)
         self.assertFalse((self.home / 'cursor-vendor-effects.jsonl').exists())
-        client = Client(self.home, environment, [sys.executable, '-B', str(self.adapter)])
-        self.addCleanup(client.close)
-        self.assertNotIn('experimental', client.initialization['result']['capabilities'])
-        result = self.value(client.call('cursor.acp.prompt', {'prompt': 'hello'}))
-        self.assertEqual(result['stop_reason'], 'end_turn')
-        self.assertEqual(result['text'], 'hello')
-        self.assertTrue(result['closed'])
+
+    def test_managed_one_shot_smoke_call(self):
+        smoke = json.loads(SMOKE.read_text())
+        client, host = self.managed()
+        call = smoke['call']
+        result = self.value(self.raw_call(
+            client, call['name'].removeprefix('cursor.acp.'), call['arguments']))
+        self.assertEqual({key: result[key] for key in smoke['expected_result']},
+                         smoke['expected_result'])
+        self.assertEqual((host.launches, host.retirements), (1, 1))
+
+    def test_managed_stop_preserves_native_completion(self):
+        client, host = self.managed()
+        session = self.value(self.raw_call(client, 'session.open'))['session']
+        prompt = self.raw_call(client, 'session.prompt', {
+            'session': session, 'prompt': 'complete-on-cancel',
+        }, wait=False)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if self.value(self.raw_call(client, 'events.read', {'session': session}))['events']:
+                break
+            time.sleep(.01)
+        else:
+            self.fail('Managed native turn did not start')
+        self.assertTrue(self.value(self.raw_call(client, 'session.cancel', {
+            'session': session,
+        }))['cancel_requested'])
+        result = self.value(client.wait(prompt, timeout=5))
+        self.assertEqual(result['native_result'], {
+            'stopReason': 'end_turn', 'usage': {'tokens': 7}, '_meta': {'fixture': 'completed'},
+        })
+        self.assertEqual((host.launches, host.retirements), (1, 0))
+        self.value(self.raw_call(client, 'session.close', {'session': session}))
+        effects = self.home / 'cursor-vendor-effects.jsonl'
+        turn = [row for row in map(json.loads, effects.read_text().splitlines())
+                if row['phase'] in ('prompt', 'cancel', 'terminal')]
+        self.assertEqual([row['phase'] for row in turn], ['prompt', 'cancel', 'terminal'])
+        self.assertEqual(len({(row['pid'], row['acp_id']) for row in turn}), 1)
+
+    def test_managed_close_requires_both_child_receipts(self):
+        client, _ = self.managed(settle_workload=False)
+        session = self.value(self.raw_call(client, 'session.open'))['session']
+        response = self.raw_call(client, 'session.close', {'session': session})
+        self.assertTrue(response['result']['isError'])
+        self.assertEqual(Client.value(response)['error']['code'], 'cleanup_unconfirmed')
+        evidence = client.request('resources/read', {'uri': 'computer-mcp://runtime/work/v1'})
+        [resource] = json.loads(evidence['result']['contents'][0]['text'])['resources']
+        self.assertEqual((resource['id'], resource['state']), (session, 'uncertain'))

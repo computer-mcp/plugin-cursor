@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from support import Client
+from support import Client, SMOKE
 
 
 class AdapterTests(unittest.TestCase):
@@ -24,8 +24,11 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(tool['annotations']['readOnlyHint'],risk=='read-only')
             self.assertEqual(tool['annotations']['destructiveHint'],risk in {'destructive','full-shell'})
     def test_acp_prompt_through_mcp(self):
-        r=self.value(self.call('prompt',{'prompt':'hello'}))
-        self.assertEqual(r['text'],'hello');self.assertEqual(r['stop_reason'],'end_turn')
+        self.assertNotIn('experimental', self.client.initialization['result']['capabilities'])
+        smoke = json.loads(SMOKE.read_text())
+        result = self.value(self.client.call(**smoke['call']))
+        self.assertEqual({key: result[key] for key in smoke['expected_result']},
+                         smoke['expected_result'])
         self.assertEqual(self.value(self.call('session.list'))['sessions'],[])
     def test_authentication_rejection_stops_before_native_session_setup(self):
         cases = [
@@ -66,6 +69,9 @@ class AdapterTests(unittest.TestCase):
     def test_opaque_permission_ids_follow_offered_kind(self):
         r=self.value(self.call('prompt',{'prompt':'permission','permission_policy':'allow-once'}))
         self.assertIn('opaque-yes',r['text'])
+        result = self.value(self.call('prompt', {'prompt': 'permission-mislabelled'}))
+        self.assertEqual(json.loads(result['text']),
+                         {'received_response': {'outcome': {'outcome': 'cancelled'}}})
     def test_unoffered_allow_falls_back_to_reject(self):
         r=self.value(self.call('prompt',{'prompt':'permission','permission_policy':'allow-always'}))
         self.assertIn('opaque-no',r['text'])
@@ -164,6 +170,14 @@ class AdapterTests(unittest.TestCase):
                 self.assertIn(detail, error['message'])
                 closed = self.call('session.prompt', {'session': session, 'prompt': 'after'})
                 self.assertEqual(Client.value(closed)['error']['code'], 'session_closed')
+    def test_native_terminal_result_without_a_client_stop(self):
+        response = self.call('prompt', {'prompt': 'native-cancelled'})
+        self.assertTrue(response['result']['isError'])
+        self.assertEqual(Client.value(response)['native_result'],
+                         {'stopReason': 'cancelled', 'usage': {'tokens': 0}})
+        response = self.call('prompt', {'prompt': 'missing-stop'})
+        self.assertTrue(response['result']['isError'])
+        self.assertEqual(Client.value(response)['error']['code'], 'invalid_vendor_response')
     def test_unsettled_native_cancellation_retires_owned_session(self):
         session=self.open()
         request=self.client.begin('cursor.acp.session.prompt',{'session':session,'prompt':'ignore-cancel'})

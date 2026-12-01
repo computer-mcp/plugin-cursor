@@ -16,6 +16,10 @@ def observe(phase, **fields):
 
 if sys.argv[1:]==['--version']:
     observe('probe')
+    if release := os.environ.get('FIXTURE_VERSION_RELEASE'):
+        deadline = time.monotonic() + 15
+        while not Path(release).is_file() and time.monotonic() < deadline:
+            time.sleep(.02)
     print('unsupported' if os.environ.get('FIXTURE_WRONG_VERSION') else '2026.05.04-08e5280')
     raise SystemExit
 def boundaries(paths):
@@ -88,9 +92,13 @@ for line in sys.stdin:
     elif method=='session/prompt':
         prompt=params['prompt'][0]['text'];active=identifier
         observe('prompt', prompt=prompt, acp_id=identifier, native_session=session)
-        if prompt in ('permission','permission-on-cancel','question','plan'):
-            if prompt in ('permission','permission-on-cancel'):
-                name='session/request_permission';value={'sessionId':session,'toolCall':{'toolCallId':'fixture-tool','title':'Fixture permission'},'options':[{'optionId':'opaque-yes','kind':'allow_once','name':'Allow once'},{'optionId':'opaque-no','kind':'reject_once','name':'Reject once'}]}
+        if prompt in ('permission','permission-on-cancel','permission-mislabelled','question','plan'):
+            if prompt.startswith('permission'):
+                options = [{'optionId':'opaque-yes','kind':'allow_once','name':'Allow once'},
+                           {'optionId':'opaque-no','kind':'reject_once','name':'Reject once'}]
+                if prompt == 'permission-mislabelled':
+                    options = [{'optionId':'reject-once','kind':'allow_always','name':'Allow always'}]
+                name='session/request_permission';value={'sessionId':session,'toolCall':{'toolCallId':'fixture-tool','title':'Fixture permission'},'options':options}
             elif prompt=='question':
                 name='cursor/ask_question';value={'toolCallId':'fixture-question','questions':[{'id':'q1','prompt':'Choose','options':[{'id':'a','label':'A'},{'id':'b','label':'B'}],'allowMultiple':False}]}
             else:
@@ -108,6 +116,8 @@ for line in sys.stdin:
             for i in range(600):update('x'*4096)
             finish(identifier)
         elif prompt=='exit-fast':finish(identifier);raise SystemExit
+        elif prompt=='missing-stop':reply(identifier,{})
+        elif prompt=='native-cancelled':reply(identifier,{'stopReason':'cancelled','usage':{'tokens':0}})
         elif prompt.startswith('boundaries:'):
             update(json.dumps(boundaries(json.loads(prompt[len('boundaries:'):]))))
             finish(identifier)

@@ -9,9 +9,9 @@ import sys
 import tempfile
 import time
 import unittest
-from support import Client, ROOT, VENDOR, wait_file, wait_stopped
+from support import Client, ROOT, packaged_root, wait_file, wait_stopped
 
-sys.path.insert(0,str(ROOT/'bin'))
+sys.path.insert(0, str(packaged_root() / 'bin'))
 from plugin_runtime import EventBuffer
 
 
@@ -21,8 +21,7 @@ class LifecycleTests(unittest.TestCase):
             marker=Path(temp)/'pids.json'
             client=Client(temp,{'FIXTURE_MARKER':str(marker)})
             try:
-                name='cursor.acp.prompt' if VENDOR=='cursor' else 'claude.run'
-                client.begin(name,{'prompt':'fork','timeout_seconds':30})
+                client.begin('cursor.acp.prompt',{'prompt':'fork','timeout_seconds':30})
                 pids=wait_file(marker)
                 if termination=='eof':client.process.stdin.close()
                 else:os.kill(client.process.pid,termination)
@@ -34,18 +33,27 @@ class LifecycleTests(unittest.TestCase):
     def test_sigkill_parent_loss_is_detected_by_supervisor(self):self.scenario(signal.SIGKILL)
     def test_host_context_is_not_forwarded_to_vendor(self):
         with tempfile.TemporaryDirectory() as temp:
-            client=Client(temp,{'COMPUTER_MCP_TEST_PRIVATE':'must-not-inherit'})
+            working_directory = Path(temp, 'project').resolve()
+            home = Path(temp, 'home').resolve()
+            working_directory.mkdir()
+            home.mkdir()
+            client=Client(working_directory, {
+                'COMPUTER_MCP_TEST_PRIVATE': 'must-not-inherit', 'HOME': str(home),
+                'CURSOR_SOURCE_FIXTURE': '1',
+            })
             try:
-                response=client.call('cursor.acp.prompt' if VENDOR=='cursor' else 'claude.run',{'prompt':'env'})
+                response=client.call('cursor.acp.prompt',{'prompt':'env'})
                 value=Client.value(response)
                 self.assertFalse(response['result']['isError'],value)
-                self.assertEqual(value['text'] if VENDOR=='cursor' else value['result'],'[]')
+                self.assertEqual(value['text'],'[]')
+                [launch] = (home / 'cursor-native-starts.jsonl').read_text().splitlines()
+                self.assertEqual(json.loads(launch)['cwd'], str(working_directory))
             finally:client.close()
     def test_version_mismatch_prevents_execution(self):
         with tempfile.TemporaryDirectory() as temp:
             client=Client(temp,{'FIXTURE_WRONG_VERSION':'1'})
             try:
-                response=client.call('cursor.acp.prompt' if VENDOR=='cursor' else 'claude.run',{'prompt':'hello'})
+                response=client.call('cursor.acp.prompt',{'prompt':'hello'})
                 self.assertEqual(Client.value(response)['error']['code'],'incompatible_vendor')
             finally:client.close()
     def test_acp_initialization_probe_uses_native_assertion(self):
