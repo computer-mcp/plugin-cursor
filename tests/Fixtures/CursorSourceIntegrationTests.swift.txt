@@ -86,17 +86,6 @@ struct CursorSourceIntegrationTests {
       let aOwner = try h.processOwner(aRoot)
       let bOwner = try h.processOwner(bRoot)
       print("Cursor gate acquired A \(aPID) and B \(bPID) in adapter \(adapter.processID)")
-      let noFD = try cursorValue(try await h.prompt(a, "env"))
-      try #require(noFD["text"] == .string("[]"))
-      let outside = String(
-        decoding: try JSONSerialization.data(withJSONObject: h.outside.map(\.path)),
-        as: UTF8.self)
-      _ = try cursorValue(try await h.prompt(a, "boundaries:" + outside))
-      let allowed = h.worktree.appendingPathComponent("cursor-selected-write")
-      try #require(try String(contentsOf: allowed, encoding: .utf8) == "written")
-      for url in h.outside {
-        try #require(try String(contentsOf: url, encoding: .utf8) == "sentinel")
-      }
 
       async let normal = h.prompt(a, "slow")
       try await h.waitVendorPrompt(pid: aPID, prompt: "slow")
@@ -113,10 +102,11 @@ struct CursorSourceIntegrationTests {
       let afterStop = try cursorValue(
         try await h.call("cursor.acp.requests.list", ["session": .string(a)]))
       try #require(afterStop["requests"] == .array([]))
-      let resumed = try cursorValue(try await h.prompt(a, "hello after cancellation"))
+      let environment = try cursorValue(try await h.prompt(a, "env"))
       try #require(
-        resumed["session"] == .string(a) && resumed["stop_reason"] == .string("end_turn"))
-      try await h.waitVendorPrompt(pid: aPID, prompt: "hello after cancellation")
+        environment["session"] == .string(a) && environment["stop_reason"] == .string("end_turn"))
+      try #require(environment["text"] == .string("[]"))
+      try await h.waitVendorPrompt(pid: aPID, prompt: "env")
       try #require(try await h.observeSession(a) == aRoute)
       try #require(try await h.observeSession(b) == bRoute)
       try h.requireMCPLaunches(since: baseline, exactly: roots + [adapter])
@@ -141,7 +131,19 @@ struct CursorSourceIntegrationTests {
       let pendingAfterStop = try cursorValue(
         try await h.call("cursor.acp.requests.list", ["session": .string(a)]))
       try #require(pendingAfterStop["requests"] == .array([]))
-      _ = try cursorValue(try await h.prompt(a, "hello after pending cancellation"))
+      let outside = String(
+        decoding: try JSONSerialization.data(withJSONObject: h.outside.map(\.path)),
+        as: UTF8.self)
+      let sandboxPrompt = "boundaries:" + outside
+      let boundary = try cursorValue(try await h.prompt(a, sandboxPrompt))
+      try #require(
+        boundary["session"] == .string(a) && boundary["stop_reason"] == .string("end_turn"))
+      try await h.waitVendorPrompt(pid: aPID, prompt: sandboxPrompt)
+      let allowed = h.worktree.appendingPathComponent("cursor-selected-write")
+      try #require(try String(contentsOf: allowed, encoding: .utf8) == "written")
+      for url in h.outside {
+        try #require(try String(contentsOf: url, encoding: .utf8) == "sentinel")
+      }
 
       async let nativeError = h.prompt(a, "error-on-cancel")
       try await h.waitVendorPrompt(pid: aPID, prompt: "error-on-cancel")
