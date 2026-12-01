@@ -14,7 +14,7 @@ import time
 import unittest
 import uuid
 
-from support import Client, PEER, ROOT, SMOKE, clean_environment, packaged_root
+from support import Client, PEER, ROOT, clean_environment, packaged_root, smoke_call
 
 CAPABILITY = 'io.github.computer-mcp/vendor-execution-v1'
 METADATA = 'io.github.computer-mcp/work-invocation'
@@ -299,13 +299,11 @@ class ManagedAdapterTests(unittest.TestCase):
         self.assertFalse((self.home / 'cursor-vendor-effects.jsonl').exists())
 
     def test_managed_one_shot_smoke_call(self):
-        smoke = json.loads(SMOKE.read_text())
+        call, expected = smoke_call()
         client, host = self.managed()
-        call = smoke['call']
         result = self.value(self.raw_call(
-            client, call['name'].removeprefix('cursor.acp.'), call['arguments']))
-        self.assertEqual({key: result[key] for key in smoke['expected_result']},
-                         smoke['expected_result'])
+            client, call['tool'].removeprefix('cursor.acp.'), call['arguments']))
+        self.assertEqual({key: result[key] for key in expected}, expected)
         self.assertEqual((host.launches, host.retirements), (1, 1))
 
     def test_managed_stop_preserves_native_completion(self):

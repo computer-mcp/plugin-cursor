@@ -13,7 +13,12 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 PEER = ROOT / 'tests/Fixtures/vendor.py'
-SMOKE = ROOT / 'tests/Fixtures/package-smoke.json'
+
+
+def smoke_call():
+    case = json.loads((ROOT / 'tests/Fixtures/package-smoke.json').read_text())
+    reply = case['expected']['structuredContent']['result']
+    return case['call'], reply['structuredContent']['result']
 
 
 @cache

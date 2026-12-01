@@ -42,7 +42,11 @@ python3 scripts/validate_native.py --executable /absolute/path/to/agent
 The builder produces `cursor.zip` and prints an ID/version/SHA-256 receipt. Identical source bytes produce identical archive bytes. It refuses to overwrite a different existing artifact. The archive contains the manifest, canonical CLI tree, vendor launch signature, adapters, Skills, examples, manuals and notices. It excludes tests, build scripts, local evidence, caches and credentials. Only executable entrypoints receive executable mode.
 
 The ordinary CI command builds the ZIP first and exercises its shipped adapter
-against deterministic peers with a clean environment. Native validation checks
+against deterministic peers with a clean environment. On macOS it then asks the
+provisioned Host to install that ZIP and check a one-shot prompt through the
+public gateway. Set `COMPUTER_MCP_TEST_HOST` to the fixture directory for
+[the pinned Host revision](../../.github/computer-mcp-host.sha). Use
+`--plugin-only` for the portable package and plugin checks. Native validation checks
 the actual version, help, and required flags. ACP initialization without
 authentication is a separate non-model protocol probe for Cursor. Full
 authenticated prompt execution remains a separately authorized acceptance run.

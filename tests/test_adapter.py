@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from support import Client, SMOKE
+from support import Client, smoke_call
 
 
 class AdapterTests(unittest.TestCase):
@@ -25,10 +25,9 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(tool['annotations']['destructiveHint'],risk in {'destructive','full-shell'})
     def test_acp_prompt_through_mcp(self):
         self.assertNotIn('experimental', self.client.initialization['result']['capabilities'])
-        smoke = json.loads(SMOKE.read_text())
-        result = self.value(self.client.call(**smoke['call']))
-        self.assertEqual({key: result[key] for key in smoke['expected_result']},
-                         smoke['expected_result'])
+        call, expected = smoke_call()
+        result = self.value(self.client.call(call['tool'], call['arguments']))
+        self.assertEqual({key: result[key] for key in expected}, expected)
         self.assertEqual(self.value(self.call('session.list'))['sessions'],[])
     def test_authentication_rejection_stops_before_native_session_setup(self):
         cases = [
