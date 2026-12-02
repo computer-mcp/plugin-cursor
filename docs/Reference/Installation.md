@@ -74,8 +74,10 @@ Replace both SHA placeholders with reviewed commits. The registered CI job uses
 the plugin commit under test and fetches [the pinned Host SHA](../../.github/computer-mcp-host.sha)
 from the public Host repository. The SHA must be publicly fetchable before CI can pass.
 CI uses `--suite both` to build the staged Host's `ComputerMCPMacOSTests`
-product with Swift Build and run both Cursor tests concurrently. It uploads the
-shared Swift test log and result XML alongside separate
+product with Swift Build and run both Cursor tests. The fixture serializes
+independent cases that use the Host's synchronous worktree bridge and keeps
+concurrent calls within the same case. CI uploads the shared Swift test log
+and result XML alongside separate
 `source/` and `vendor-stop/` directories with independent run IDs, case files
 and receipts.
 Python is the driver's current interpreter
