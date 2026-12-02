@@ -35,7 +35,11 @@ class VendorFixture:
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.vendor = None
         self.turn = None
-        self.native_session = None
+        self.stop_requested = False
+        self.stop_sent = False
+        self.stop_call = None
+        self.cancel_writes = []
+        self.hold_stop_output = self.vendor_env.get('FIXTURE_COMPLETION_PERMISSION') == '1'
         self.answers = []
         self.retirements = 0
         self.launches = 0
@@ -80,6 +84,9 @@ class VendorFixture:
         elif op == 'read':
             if self.vendor is None:
                 return {'error': 'vendor_effect_stale'}
+            if self.hold_stop_output and self.stop_requested:
+                # The adapter must drain the pending answer before it can read the terminal reply.
+                return {'result': {'eof': False}}
             if select.select([self.vendor.stdout], [], [], .02)[0]:
                 data = os.read(self.vendor.stdout.fileno(), 65536)
                 result = ({'data': base64.b64encode(data).decode(), 'cursor': request['after'] + 1}
@@ -91,21 +98,30 @@ class VendorFixture:
             kind = request['kind']
             if kind == 'prompt':
                 self.turn = request['call']
-                self.native_session = message['params']['sessionId']
+                self.stop_requested = self.stop_sent = False
+            if kind == 'cancel':
+                self.cancel_writes.append(request['call'])
+                if not self.stop_requested or self.stop_sent or self.turn is None:
+                    return {'error': 'vendor_effect_stale'}
+                self.stop_sent = True
             if kind == 'answer' and self.answer_error == REFUSAL:
                 return {'error': REFUSAL}
             if kind in ('answer', 'housekeeping'):
                 self.answers.append(message)
+            if kind == 'housekeeping':
+                self.hold_stop_output = False
             self.vendor.stdin.write(request['data'].encode() + b'\n')
             self.vendor.stdin.flush()
             if kind == 'answer' and self.answer_error:
                 return {'error': self.answer_error}
         elif op == 'stop':
-            cancel = {'jsonrpc': '2.0', 'method': 'session/cancel',
-                      'params': {'sessionId': self.native_session}}
-            self.vendor.stdin.write(json.dumps(cancel).encode() + b'\n')
-            self.vendor.stdin.flush()
-            result = {'turn': self.turn, 'dispatched': True, 'sent': True}
+            if self.turn is not None:
+                # The carrier records the request. The adapter sends the ACP cancel frame.
+                self.stop_requested = True
+                self.stop_call = request['call']
+                result = {'turn': self.turn, 'dispatched': True, 'sent': self.stop_sent}
+        elif op == 'finish' and request['call'] == self.turn:
+            self.turn = None
         elif op == 'receipt':
             result = {'retired': self.vendor is None, 'probe': 'probe', 'workload': 'workload'}
         elif op == 'retire':
@@ -307,18 +323,12 @@ class ManagedAdapterTests(unittest.TestCase):
         self.assertEqual((host.launches, host.retirements), (1, 1))
 
     def test_managed_stop_preserves_native_completion(self):
-        client, host = self.managed()
-        session = self.value(self.raw_call(client, 'session.open'))['session']
+        client, host = self.managed(vendor_env={'FIXTURE_COMPLETION_PERMISSION': '1'})
+        session = self.value(self.raw_call(client, 'session.open', {'permission_policy': 'manual'}))['session']
         prompt = self.raw_call(client, 'session.prompt', {
             'session': session, 'prompt': 'complete-on-cancel',
         }, wait=False)
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            if self.value(self.raw_call(client, 'events.read', {'session': session}))['events']:
-                break
-            time.sleep(.01)
-        else:
-            self.fail('Managed native turn did not start')
+        self.pending(client, session)
         self.assertTrue(self.value(self.raw_call(client, 'session.cancel', {
             'session': session,
         }))['cancel_requested'])
@@ -326,12 +336,17 @@ class ManagedAdapterTests(unittest.TestCase):
         self.assertEqual(result['native_result'], {
             'stopReason': 'end_turn', 'usage': {'tokens': 7}, '_meta': {'fixture': 'completed'},
         })
+        self.assertEqual(host.answers, [
+            {'jsonrpc': '2.0', 'id': 900, 'result': {'outcome': {'outcome': 'cancelled'}}},
+        ])
         self.assertEqual((host.launches, host.retirements), (1, 0))
         self.value(self.raw_call(client, 'session.close', {'session': session}))
         effects = self.home / 'cursor-vendor-effects.jsonl'
         turn = [row for row in map(json.loads, effects.read_text().splitlines())
                 if row['phase'] in ('prompt', 'cancel', 'terminal')]
         self.assertEqual([row['phase'] for row in turn], ['prompt', 'cancel', 'terminal'])
+        self.assertIsNotNone(host.stop_call)
+        self.assertEqual(host.cancel_writes, [host.stop_call])
         self.assertEqual(len({(row['pid'], row['acp_id']) for row in turn}), 1)
 
     def test_managed_close_requires_both_child_receipts(self):

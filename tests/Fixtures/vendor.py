@@ -54,6 +54,7 @@ observe('workload')
 session='fixture-session'
 waiting={}
 active=None
+completion_permission = os.environ.get('FIXTURE_COMPLETION_PERMISSION') == '1'
 cancel_replies = {
     'slow': {'result': {'stopReason': 'cancelled', 'usage': {'tokens': 3}, '_meta': {'fixture': 'settled'}}},
     'complete-on-cancel': {'result': {'stopReason': 'end_turn', 'usage': {'tokens': 7}, '_meta': {'fixture': 'completed'}}},
@@ -92,8 +93,10 @@ for line in sys.stdin:
     elif method=='session/prompt':
         prompt=params['prompt'][0]['text'];active=identifier
         observe('prompt', prompt=prompt, acp_id=identifier, native_session=session)
-        if prompt in ('permission','permission-on-cancel','permission-mislabelled','question','plan'):
-            if prompt.startswith('permission'):
+        permission = (prompt in ('permission','permission-on-cancel','permission-mislabelled')
+                      or (completion_permission and prompt == 'complete-on-cancel'))
+        if permission or prompt in ('question','plan'):
+            if permission:
                 options = [{'optionId':'opaque-yes','kind':'allow_once','name':'Allow once'},
                            {'optionId':'opaque-no','kind':'reject_once','name':'Reject once'}]
                 if prompt == 'permission-mislabelled':
@@ -144,9 +147,12 @@ for line in sys.stdin:
     elif method is None and identifier in waiting:
         response = q.get('result')
         observe('answer', acp_id=identifier, native_session=session, response=response)
+        turn = waiting.pop(identifier)
+        if completion_permission and active != turn:
+            continue
         update(json.dumps({'received_response':response}))
         cancelled = prompt == 'permission-on-cancel' and response == {'outcome': {'outcome': 'cancelled'}}
-        finish(waiting.pop(identifier), 'cancelled' if cancelled else 'end_turn')
+        finish(turn, 'cancelled' if cancelled else 'end_turn')
         active = None
     elif identifier is not None:
         emit({'jsonrpc':'2.0','id':identifier,'error':{'code':-32601,'message':'Unknown fixture method'}})
