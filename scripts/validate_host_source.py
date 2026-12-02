@@ -19,6 +19,7 @@ import time
 import xml.etree.ElementTree as ET
 
 FIXTURE = "CursorSourceIntegrationTests.swift"
+TEST_PRODUCT = "ComputerMCPMacOSTests"
 CASES = {
     "package", "declarations", "dual-authority", "cli", "mcp", "skills",
     "worktree", "container", "boundaries", "continuation", "cancellation",
@@ -319,7 +320,7 @@ def swift_test_results(report, suites, exit_code):
     for row in root.findall(".//testcase"):
         suite = expected.get(row.get("name"))
         if (suite is None or suite in results
-                or row.get("classname") != "ComputerMCPMacOSTests.CursorSourceIntegrationTests"
+                or row.get("classname") != f"{TEST_PRODUCT}.CursorSourceIntegrationTests"
                 or row.find("skipped") is not None):
             raise ValueError("Swift test report did not match the selected cases")
         results[suite] = row.find("failure") is None and row.find("error") is None
@@ -354,7 +355,7 @@ def verify_suite(suite, evidence, result):
 
 def verify_packaged_identity(host, plugin, scratch, archive, environment, output):
     bin_path = subprocess.check_output(
-        ["/usr/bin/swift", "build", "--build-system", "native", "--scratch-path", str(scratch),
+        ["/usr/bin/swift", "build", "--build-system", "swiftbuild", "--scratch-path", str(scratch),
          "--show-bin-path"], cwd=host, env=environment, stderr=subprocess.PIPE,
         text=True, timeout=15).strip()
     worker = (Path(bin_path) / "computer-mcp").resolve(strict=True)
@@ -412,7 +413,7 @@ def run(args):
         for name, expected in before.items():
             if digest(plugin / name) != expected:
                 raise ValueError("Exported plugin differs from its source commit")
-        target = host / "Tests/ComputerMCPMacOSTests" / FIXTURE
+        target = host / "Tests" / TEST_PRODUCT / FIXTURE
         if not target.parent.is_dir():
             raise ValueError("Host does not provide the required macOS test target")
         with target.open("xb") as destination:
@@ -427,7 +428,8 @@ def run(args):
             environment["COMPUTER_MCP_CURSOR_ARCHIVE"] = str(archive)
             environment["COMPUTER_MCP_CURSOR_ARCHIVE_SHA256"] = archive_sha256
         command = [
-            "/usr/bin/swift", "test", "--build-system", "native", "--disable-index-store",
+            "/usr/bin/swift", "test", "--build-system", "swiftbuild", "--test-product", TEST_PRODUCT,
+            "--disable-index-store",
             "--force-resolved-versions", "--scratch-path", str(scratch), "--disable-xctest",
             "--xunit-output", str(report),
             "--parallel" if len(suites) > 1 else "--no-parallel",

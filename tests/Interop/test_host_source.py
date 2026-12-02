@@ -180,6 +180,8 @@ class HostSourceTests(unittest.TestCase):
                     return 0
 
                 self.assertEqual(cwd, output / 'host-source')
+                self.assertEqual(command[1:6], ['test', '--build-system', 'swiftbuild',
+                                                '--test-product', 'ComputerMCPMacOSTests'])
                 self.assertEqual(command[-4:], ['--filter', driver.SELECTORS['source'],
                                                '--filter', driver.SELECTORS['vendor-stop']])
                 self.assertIn('--parallel', command)
