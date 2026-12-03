@@ -157,11 +157,11 @@ per-artifact retention override.
 
 ### Retry
 
-For a failed publication, use **Re-run failed jobs**. Recovery preserves the
-receipt's frozen CI provenance and retains matching draft assets. Follow the
+For a failed publication, use **Re-run failed jobs**. The publish job can
+reuse its verified bundle. A fresh verification reconstructs the receipt from
+the selected CI artifact and retains matching draft assets. Follow the
 organization's [release recovery guide](https://github.com/computer-mcp/github-workflows/blob/master/docs/plugin-release.md#run-and-recover)
-for conflicts or unavailable source artifacts. Published releases are verified
-without changing their assets.
+for conflicts or unavailable source artifacts.
 
 For a missed or failed notification, rerun only the notifier or dispatch:
 
