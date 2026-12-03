@@ -52,10 +52,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python3 tests/check_runtime_rejection.py
   runtime:
-    uses: computer-mcp/github-workflows/.github/workflows/plugin-runtime.yml@fd25fcface41732fda099017c6945912366fc7c1
+    uses: computer-mcp/github-workflows/.github/workflows/plugin-runtime.yml@d1235cc8d2d86df99770c30b5a0b64469085e931
   validate:
     if: always()
     needs: [package, unsupported-runtime, runtime]
-    uses: computer-mcp/github-workflows/.github/workflows/result.yml@fd25fcface41732fda099017c6945912366fc7c1
+    uses: computer-mcp/github-workflows/.github/workflows/result.yml@d1235cc8d2d86df99770c30b5a0b64469085e931
     with:
       needs-json: ${{ toJSON(needs) }}
