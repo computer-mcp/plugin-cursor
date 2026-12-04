@@ -1,0 +1,29 @@
+{
+  "call": {
+    "kind": "mcp",
+    "component": "acp",
+    "tool": "cursor.acp.prompt",
+    "arguments": {
+      "prompt": "hello"
+    }
+  },
+  "expected": {
+    "isError": false,
+    "structuredContent": {
+      "result": {
+        "isError": false,
+        "structuredContent": {
+          "result": {
+            "session_id": "fixture-session",
+            "stop_reason": "end_turn",
+            "text": "hello",
+            "native_result": {
+              "stopReason": "end_turn"
+            },
+            "closed": true
+          }
+        }
+      }
+    }
+  }
+}

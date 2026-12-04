@@ -20,22 +20,38 @@ jobs:
         python-version: ['3.13', '3.14']
     env:
       PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        working-directory: plugin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          path: plugin
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: ${{ matrix.python-version }}
-      - run: |
-          python3 -m unittest discover -s tests -p 'test_*.py'
-          python3 scripts/build_package.py dist > package-receipt.json
+      - name: Read the pinned Host revision
+        id: host
+        shell: bash
+        run: |
+          revision=$(cat .github/computer-mcp-host.sha)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ && "$revision" != 0000000000000000000000000000000000000000 ]]
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: computer-mcp/computer-mcp
+          ref: ${{ steps.host.outputs.revision }}
+          path: host
+          persist-credentials: false
+      - uses: ./host/.github/actions/provision-plugin-smoke
+      - run: python3 scripts/test_plugin.py dist > package-receipt.json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: cursor-plugin-${{ github.sha }}-${{ matrix.python-version }}
           path: |
-            dist/cursor.zip
-            package-receipt.json
+            plugin/dist/cursor.zip
+            plugin/package-receipt.json
           if-no-files-found: error
   unsupported-runtime:
     runs-on: macos-latest
@@ -53,9 +69,42 @@ jobs:
       - run: python3 tests/check_runtime_rejection.py
   runtime:
     uses: computer-mcp/github-workflows/.github/workflows/plugin-runtime.yml@d1235cc8d2d86df99770c30b5a0b64469085e931
+  interop-scope:
+    runs-on: ubuntu-latest
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for changes to the plugin or interop contract
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          required=true
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            changes=$(git diff --name-only --no-renames "$BASE" HEAD -- \
+              bin/ skills/ Examples/ computer-mcp-plugin.toml cli-tree.json \
+              cursor-vendor-execution.json scripts/build_package.py \
+              scripts/validate_host.py scripts/validate_host_source.py scripts/test-interop.sh \
+              tests/Fixtures/ tests/Interop/ .github/computer-mcp-host.sha .github/workflows/ci.yml \
+              .github/workflows/host-interop.yml .github/workflows/release.yml)
+            if [[ -z "$changes" ]]; then required=false; fi
+          fi
+          printf 'required=%s\n' "$required" >> "$GITHUB_OUTPUT"
+  host-consumer:
+    needs: interop-scope
+    if: needs.interop-scope.outputs.required == 'true'
+    uses: ./.github/workflows/host-interop.yml
+    with:
+      ref: ${{ github.sha }}
   validate:
     if: always()
-    needs: [package, unsupported-runtime, runtime]
+    needs: [package, unsupported-runtime, runtime, interop-scope, host-consumer]
     uses: computer-mcp/github-workflows/.github/workflows/result.yml@d1235cc8d2d86df99770c30b5a0b64469085e931
     with:
       needs-json: ${{ toJSON(needs) }}
+      optional-jobs: ${{ needs.interop-scope.outputs.required == 'false' && '["host-consumer"]' || '[]' }}

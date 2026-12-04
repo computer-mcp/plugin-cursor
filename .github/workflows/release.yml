@@ -12,15 +12,25 @@ on:
         default: false
 permissions: {}
 jobs:
+  host-interop:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/host-interop.yml
+    with:
+      ref: ${{ inputs.ref }}
   release:
+    needs: host-interop
     permissions:
       contents: write
       actions: read
-    uses: computer-mcp/github-workflows/.github/workflows/plugin-release.yml@d1235cc8d2d86df99770c30b5a0b64469085e931
+    uses: computer-mcp/github-workflows/.github/workflows/plugin-release.yml@46a24bd92aed806eeea4aa870e7e402cad956204
     with:
+      require_immutable_release: false
       ref: ${{ inputs.ref }}
       publish: ${{ inputs.publish }}
-      build: python3 scripts/build_package.py
+      build: >-
+        test "$(git rev-parse HEAD)" = "${{ needs.host-interop.outputs.commit }}"
+        && python3 scripts/build_package.py
       ci_artifact: cursor-plugin-${commit}-3.13
   notify-catalog:
     needs: release

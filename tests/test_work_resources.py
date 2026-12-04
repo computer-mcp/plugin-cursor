@@ -1,13 +1,14 @@
 """Connection-owned Cursor sessions outlive their MCP creation responses."""
 import json
 import os
+from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
 import uuid
 from unittest.mock import Mock, patch
-from support import Client
+from support import Client, wait_file
 from test_completion import adapter
 from plugin_runtime import CONTINUATION_METADATA, Failure, Job, MCPServer, Process, WORK_INVOCATION, WORK_METADATA, WORK_URI
 
@@ -183,34 +184,37 @@ class WorkResourceTests(unittest.TestCase):
             session.prompt_thread.join(2)
         self.assertTrue(session.released())
 
-    def test_pending_startup_is_owned_before_native_execution(self):
+    def test_closing_reported_startup_during_version_probe_prevents_workload(self):
         origin = str(uuid.uuid4())
-        cursor = adapter.Cursor('/unused')
-        entered, release = threading.Event(), threading.Event()
-        errors = []
-        def verify(*_):
-            entered.set()
-            if not release.wait(2): raise AssertionError('Probe not released')
-            raise Failure('incompatible_vendor','No native session was launched')
-        def run():
-            try: cursor.open({},Job(work_invocation=origin))
-            except Exception as error: errors.append(error)
-        with patch.object(adapter,'resolve_executable',return_value='/unused'),patch.object(adapter,'verify_version',side_effect=verify),patch.object(adapter,'Process') as process:
-            thread = threading.Thread(target=run)
-            thread.start()
+        with tempfile.TemporaryDirectory() as root:
+            release = Path(root) / 'release-probe'
+            effects = Path(root) / 'cursor-vendor-effects.jsonl'
+            client = Client(root, {
+                'CURSOR_SOURCE_FIXTURE': '1', 'FIXTURE_VERSION_RELEASE': str(release),
+            })
             try:
-                self.assertTrue(entered.wait(1))
-                rows = cursor.work_resources()
-                self.assertEqual(len(rows),1)
-                self.assertEqual(rows[0]['acquired_by'],origin)
-                self.assertEqual(rows[0]['state'],'active')
+                client.serial += 1
+                opening = client.serial
+                client.send({
+                    'jsonrpc': '2.0', 'id': opening, 'method': 'tools/call',
+                    'params': {'name': 'cursor.acp.session.open',
+                               '_meta': {WORK_INVOCATION: origin}},
+                })
+                self.assertEqual(wait_file(effects)['phase'], 'probe')
+                [resource] = self.snapshot(client)['resources']
+                self.assertEqual((resource['acquired_by'], resource['state']), (origin, 'active'))
+                closed = client.call('cursor.acp.session.close', {'session': resource['id']})
+                self.assertFalse(closed['result']['isError'])
+                self.assertIs(Client.value(closed)['closed'], True)
+                response = client.wait(opening)
+                self.assertTrue(response['result']['isError'])
+                self.assertEqual(Client.value(response)['error']['code'], 'cancelled')
+                self.assertEqual(self.snapshot(client)['resources'], [])
+                self.assertEqual([json.loads(line)['phase'] for line in effects.read_text().splitlines()],
+                                 ['probe'])
             finally:
-                release.set()
-                thread.join(3)
-            self.assertFalse(thread.is_alive())
-            process.assert_not_called()
-            self.assertEqual(len(errors),1)
-            self.assertEqual(cursor.work_resources(),[])
+                release.touch()
+                client.close()
 
     def test_version_probe_cleanup_uncertainty_retains_its_session(self):
         origin = str(uuid.uuid4())

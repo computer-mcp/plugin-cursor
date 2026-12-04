@@ -2,25 +2,67 @@
 import json
 import os
 from pathlib import Path
+from functools import cache
 import selectors
+import stat
 import subprocess
 import sys
+import tempfile
 import time
-import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-VENDOR = tomllib.loads((ROOT / 'computer-mcp-plugin.toml').read_text())['id']
+PEER = ROOT / 'tests/Fixtures/vendor.py'
+
+
+def smoke_call():
+    case = json.loads((ROOT / 'tests/Fixtures/package-smoke.json').read_text())
+    reply = case['expected']['structuredContent']['result']
+    return case['call'], reply['structuredContent']['result']
+
+
+@cache
+def packaged_directory():
+    stage = tempfile.TemporaryDirectory(prefix='cursor-package-tests-')
+    directory = Path(stage.name)
+    artifact = os.environ.get('CURSOR_TEST_ARCHIVE')
+    if artifact is None:
+        # Individual unittest modules can also run from a clean checkout.
+        subprocess.run(
+            [sys.executable, '-B', str(ROOT / 'scripts/build_package.py'), stage.name],
+            stdout=subprocess.DEVNULL, check=True, timeout=5)
+        artifact = directory / 'cursor.zip'
+    with zipfile.ZipFile(artifact) as archive:
+        archive.extractall(directory)
+        for entry in archive.infolist():
+            (directory / entry.filename).chmod(stat.S_IMODE(entry.external_attr >> 16))
+    return stage
+
+
+def packaged_root():
+    return Path(packaged_directory().name)
+
+
+def clean_environment(home):
+    return {
+        'HOME': str(home),
+        'PATH': os.pathsep.join((str(Path(sys.executable).parent), '/usr/bin', '/bin')),
+        'PYTHONDONTWRITEBYTECODE': '1',
+    }
+
 
 class Client:
-    def __init__(self, directory, environment=None, command=None):
-        env = dict(os.environ) if command is None else {}
+    def __init__(self, directory, environment=None, command=None, pass_fds=(), *,
+                 protocol='2025-06-18'):
+        env = clean_environment(directory)
         env.update(environment or {})
-        env['CURSOR_AGENT_EXECUTABLE' if VENDOR=='cursor' else 'CLAUDE_CODE_EXECUTABLE'] = str(ROOT/'tests/Fixtures/vendor.py')
-        self.process = subprocess.Popen(command or [sys.executable,str(ROOT/f'bin/{VENDOR}-mcp-adapter')],cwd=directory,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        env['CURSOR_AGENT_EXECUTABLE'] = str(PEER)
+        entry = [sys.executable, '-B', str(packaged_root() / 'bin/cursor-mcp-adapter')]
+        self.process = subprocess.Popen(command or entry,cwd=directory,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,pass_fds=pass_fds)
         self.buffer = bytearray()
         self.serial = 1
         self.saved = {}
-        self.request('initialize',{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
+        self.initialization = self.request('initialize',{'protocolVersion':protocol,'capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
         self.send({'jsonrpc':'2.0','method':'notifications/initialized'})
     def send(self, value):
         self.process.stdin.write(json.dumps(value).encode()+b'\n');self.process.stdin.flush()

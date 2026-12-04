@@ -2,8 +2,8 @@
 import os
 import sys
 import unittest
-from support import ROOT
-sys.path.insert(0, str(ROOT / 'bin'))
+from support import packaged_root
+sys.path.insert(0, str(packaged_root() / 'bin'))
 from plugin_runtime import Failure, Process
 
 class CleanupReceiptTests(unittest.TestCase):

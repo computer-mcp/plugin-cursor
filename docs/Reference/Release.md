@@ -3,7 +3,8 @@
 Release status: [CI](https://github.com/computer-mcp/plugin-cursor/blob/master/.github/workflows/ci.yml)
 builds candidate archives on pull requests, `master` pushes and manual runs.
 [`release.yml`](https://github.com/computer-mcp/plugin-cursor/blob/master/.github/workflows/release.yml)
-implements dry runs and publication; native and host acceptance are manual.
+requires exact-pair Host interoperability for dry runs and publication.
+Native version/help and ACP initialization are separate acceptance checks.
 
 The organization [VERSIONING](https://github.com/computer-mcp/.github/blob/master/VERSIONING.md)
 owns version rules, including tags, version choice and the changelog. This
@@ -18,7 +19,8 @@ describes workflow verification and recovery.
 | --- | --- | --- | --- | --- |
 | `cursor.zip` plugin package | Package version | `version` in [`computer-mcp-plugin.toml`](../../computer-mcp-plugin.toml) | adapter `--version`, builder receipt, release tag, `release-receipt.json`, catalog entry | Edit the manifest; `tests/test_package.py` checks the packaged adapter's `--version` |
 
-The archive contains the manifest, `cli-tree.json`, `bin/`, `skills/`, the README,
+The archive contains the manifest, `cli-tree.json`, `cursor-vendor-execution.json`,
+`bin/`, `skills/`, the README,
 contribution guide, license, notices, `docs/`, `Examples/`, and the README images
 `.github/assets/logo/logo-light.png` and `.github/assets/logo/logo-dark.png`.
 Tests, build scripts and workflows are excluded from the archive.
@@ -60,8 +62,10 @@ Adapter and probe callers extract the native assertion from the CLI tree with
 
 ## Candidate, Acceptance and Publication
 
-Publication depends on the repository's GitHub release immutability setting.
-The shared workflow checks that setting before writing a Release.
+The release workflow verifies the package against the tagged source and accepted
+CI artifact. After the workflow finishes, maintainers can replace release
+attachments under this repository's [versioning policy](https://github.com/computer-mcp/plugin-cursor/blob/master/VERSIONING.md).
+Consumers that pin an archive digest must approve the replacement digest.
 
 ### Publish
 
@@ -69,23 +73,24 @@ The shared workflow checks that setting before writing a Release.
    and that the reviewed `master` commit has successful `ci.yml` from a `push`.
    Its exact archive artifact name is `cursor-plugin-<full-commit-sha>-3.13`.
 2. Dispatch `.github/workflows/release.yml` with `ref` set to that full commit
-   SHA and `publish: false` (the default). The pinned organization workflow
-   runs `python3 scripts/build_package.py` with an output-directory argument,
+   SHA and `publish: false` (the default). The preflight tests that commit with
+   the pinned Host. The pinned organization workflow rebuilds the same commit
+   using `python3 scripts/build_package.py` with an output-directory argument,
    verifies the CI source and artifact digest, and requires the rebuilt
    `cursor.zip` to match the CI archive byte for byte.
 3. Inspect the `plugin-release-<run-id>-<attempt>` Actions artifact. Its
    `assets/` directory contains `cursor.zip`, the generated
    `release-receipt.json` and `SHA256SUMS`. An untagged dry run reports the
    signed annotated tag still needed for publication.
-4. Run the native version/help, ACP initialization and isolated host checks in
-   [Installation](Installation.md#isolated-host-interoperability) against that
-   exact archive. Record the manual acceptance results and their limits in the
+4. Run the native version/help and ACP initialization checks in
+   [Installation](Installation.md#packaged-identity-check). Record the manual
+   acceptance results and their limits in the
    draft Release notes. Create and push the version tag that
    [VERSIONING](https://github.com/computer-mcp/.github/blob/master/VERSIONING.md) requires on the accepted commit, and target the draft
    Release at that full commit SHA.
 5. Dispatch `release.yml` with `ref` set to that version tag and `publish: true`.
-   The workflow verifies the tag signature and manifest version, repeats the
-   source and archive checks, completes and verifies the draft assets, and
+   The workflow repeats exact-pair interoperability for the tag, verifies the
+   tag signature and manifest version, compares archive bytes, and verifies the draft assets before it
    publishes. Its dependent notifier runs only when `publish` is true and the
    shared workflow reports `published: true`.
 
@@ -136,10 +141,10 @@ acceptance record.
 
 | Operation | Existing command or explicit manual procedure | Required access |
 | --- | --- | --- |
-| Version update and check | Edit `computer-mcp-plugin.toml`; `python3 -m unittest discover -s tests -p 'test_*.py'` | Local checkout |
-| Candidate validation and build | `ci.yml`; locally `python3 scripts/build_package.py dist` | CI or local checkout |
+| Version update and check | Edit `computer-mcp-plugin.toml` and run `python3 scripts/test_plugin.py dist` | Local checkout |
+| Candidate validation and build | `ci.yml` or locally `python3 scripts/test_plugin.py dist` | CI or local checkout |
 | Native acceptance | `python3 scripts/validate_native.py --executable <agent>`; `python3 scripts/probe_acp.py --executable <agent> --output <probe-receipt.json>` | User-installed native executable |
-| Exact archive host acceptance | `python3 scripts/validate_host.py --host <computer-mcp> --expected-host-version X.Y.Z --archive dist/cursor.zip --output <new-evidence-directory>`; see [Installation](Installation.md#isolated-host-interoperability) | Selected host binary and candidate archive |
+| Exact archive host acceptance | `python3 scripts/validate_host.py --host <computer-mcp> --expected-host-version X.Y.Z --archive dist/cursor.zip --output <new-evidence-directory>`; see [Installation](Installation.md#packaged-identity-check) | Selected host binary and candidate archive |
 | Acceptance and publication | Manual checks above; dispatch `release.yml`, dry run first | Repository Actions; publication also needs a signing key and release write access |
 | Status and interrupted-run recovery | Inspect CI or `release.yml`; follow [Retry](#retry) | Repository Actions |
 | Cleanup | Delete obsolete output and evidence under ignored `dist/`, and `package-receipt.json` | Local checkout |
@@ -152,11 +157,11 @@ per-artifact retention override.
 
 ### Retry
 
-For a failed publication, use **Re-run failed jobs**. Recovery preserves the
-receipt's frozen CI provenance and retains matching draft assets. Follow the
+For a failed publication, use **Re-run failed jobs**. The publish job can
+reuse its verified bundle. A fresh verification reconstructs the receipt from
+the selected CI artifact and retains matching draft assets. Follow the
 organization's [release recovery guide](https://github.com/computer-mcp/github-workflows/blob/master/docs/plugin-release.md#run-and-recover)
-for conflicts or unavailable source artifacts. Published releases are verified
-without changing their assets.
+for conflicts or unavailable source artifacts.
 
 For a missed or failed notification, rerun only the notifier or dispatch:
 

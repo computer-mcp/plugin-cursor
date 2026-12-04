@@ -4,8 +4,8 @@ import sys
 import threading
 import unittest
 from unittest.mock import patch
-from support import ROOT
-sys.path.insert(0,str(ROOT/'bin'))
+from support import packaged_root
+sys.path.insert(0, str(packaged_root() / 'bin'))
 import plugin_runtime as runtime
 
 class ProtocolAdmissionTests(unittest.TestCase):
