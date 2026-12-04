@@ -10,7 +10,9 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 import zipfile
+from scripts.test_plugin import host_smoke_command
 from support import PEER, clean_environment, packaged_root
 
 ROOT=Path(__file__).resolve().parent.parent
@@ -18,6 +20,26 @@ spec=importlib.util.spec_from_file_location('build_package',ROOT/'scripts/build_
 builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
 
 class PackageTests(unittest.TestCase):
+    def test_installed_smoke_binds_peer_to_the_adapter_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve()
+            (stage / 'verify-package.py').touch()
+            python = [sys.executable, '-B']
+            with patch.dict('os.environ', {'COMPUTER_MCP_TEST_HOST': str(stage)}):
+                with host_smoke_command(python, stage / 'cursor.zip') as command:
+                    vendor_flag, vendor_id, vendor_path, runtime_flag, runtime_id, runtime = command[-6:]
+                    self.assertEqual((vendor_flag, vendor_id, runtime_flag, runtime_id),
+                                     ('--bind', 'cursor-agent', '--bind', 'python-runtime'))
+                    self.assertEqual(runtime, str(Path(sys.executable).resolve()))
+                    vendor = Path(vendor_path)
+                    self.assertEqual(vendor.read_bytes().split(b'\n', 1)[0], f'#!{runtime}'.encode())
+                    signature = json.loads((ROOT / 'cursor-vendor-execution.json').read_text())
+                    # The peer must start even when PATH cannot provide Python.
+                    result = subprocess.check_output(
+                        [vendor_path, *signature['probe']], env={'PATH': str(stage)}, timeout=5)
+                    self.assertEqual(result.decode(), signature['version_stdout'])
+            self.assertFalse(vendor.exists())
+
     def test_reproducible_archive_and_executable_mode(self):
         first,manifest=builder.package_bytes(ROOT)
         self.assertEqual(first,builder.package_bytes(ROOT)[0])

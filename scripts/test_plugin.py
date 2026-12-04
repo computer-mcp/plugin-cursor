@@ -1,15 +1,18 @@
 """Build and test the Cursor archive, including the provisioned Host smoke on macOS."""
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@contextmanager
 def host_smoke_command(python, archive):
     directory = os.environ.get("COMPUTER_MCP_TEST_HOST")
     if not directory:
@@ -23,12 +26,20 @@ def host_smoke_command(python, archive):
         raise ValueError("The Host pin must be a full lowercase commit SHA.")
 
     fixtures = ROOT / "tests/Fixtures"
-    return [
-        *python, str(verifier), "--host-revision", revision, "--archive", str(archive),
-        "--case", str(fixtures / "package-smoke.json"),
-        "--bind", "cursor-agent", str(fixtures / "vendor.py"),
-        "--bind", "python-runtime", str(Path(sys.executable).resolve()),
-    ]
+    runtime = Path(python[0]).resolve()
+    # The Host gives the vendor a fixed PATH. Bind its test peer to the same
+    # interpreter as the adapter so the sandbox can admit the actual executable.
+    source = (fixtures / "vendor.py").read_bytes().split(b"\n", 1)[1]
+    with tempfile.TemporaryDirectory(prefix="host-smoke-", dir=archive.parent) as directory:
+        vendor = Path(directory) / "cursor-agent"
+        vendor.write_bytes(f"#!{runtime}\n".encode() + source)
+        vendor.chmod(0o700)
+        yield [
+            *python, str(verifier), "--host-revision", revision, "--archive", str(archive),
+            "--case", str(fixtures / "package-smoke.json"),
+            "--bind", "cursor-agent", str(vendor),
+            "--bind", "python-runtime", str(runtime),
+        ]
 
 
 def main():
@@ -40,21 +51,22 @@ def main():
     output = args.output_directory.resolve()
     archive = output / "cursor.zip"
     python = [sys.executable, "-B"]
-    smoke = None
-    if sys.platform == "darwin" and not args.plugin_only:
-        try:
-            smoke = host_smoke_command(python, archive)
-        except (OSError, ValueError) as error:
-            parser.error(str(error))
-
     receipt = subprocess.check_output(
         [*python, str(ROOT / "scripts/build_package.py"), str(output)], cwd=ROOT)
-    environment = dict(os.environ, CURSOR_TEST_ARCHIVE=str(archive))
-    subprocess.run(
-        [*python, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
-        cwd=ROOT, env=environment, check=True)
-    if smoke is not None:
-        subprocess.run(smoke, cwd=ROOT, stdout=sys.stderr, check=True)
+    with ExitStack() as stack:
+        smoke = None
+        if sys.platform == "darwin" and not args.plugin_only:
+            try:
+                smoke = stack.enter_context(host_smoke_command(python, archive))
+            except (OSError, ValueError) as error:
+                parser.error(str(error))
+
+        environment = dict(os.environ, CURSOR_TEST_ARCHIVE=str(archive))
+        subprocess.run(
+            [*python, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
+            cwd=ROOT, env=environment, check=True)
+        if smoke is not None:
+            subprocess.run(smoke, cwd=ROOT, stdout=sys.stderr, check=True)
     sys.stdout.buffer.write(receipt)
 
 
